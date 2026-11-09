@@ -95,6 +95,16 @@ BASELINE_JS_VULNS = {
         {"below": "2.9.4", "patched": "2.9.4 / 4.4.4", "severity": "YÜKSEK", "cwe": "CWE-1321", "cvss": 7.5,
          "cves": ["CVE-2020-7746"], "summary": "Chart.js < 2.9.4 seçenek birleştirmede Prototype Pollution zafiyeti"},
     ],
+    "filecoin-pin": [
+        {"below": "1.1.1", "patched": "1.1.1", "severity": "ORTA", "cwe": "CWE-400", "cvss": 6.5,
+         "cves": ["CVE-2026-62300", "GHSA-m5ph-mmg5-6w5h"],
+         "summary": "filecoin-pin < 1.1.1 sınırsız DAG sabitleme (Unbounded DAG pinning) nedeniyle sunucu kaynak tükenmesi / DoS"},
+    ],
+    "zod": [
+        {"below": "3.22.3", "patched": "3.23.8", "severity": "ORTA", "cwe": "CWE-400", "cvss": 5.3,
+         "cves": ["CVE-2023-4316"],
+         "summary": "zod < 3.22.3 karmaşık şema/e-posta doğrulamalarında kaynak tüketimi (DoS) riski; RetireJS standartlarıyla uyumlu olarak güncel yama sürümünde tutulmalıdır"},
+    ],
 }
 
 SCRIPT_SRC_RE = re.compile(r"""<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["']""", re.I)
@@ -114,6 +124,7 @@ LIB_EXTRACT_PATTERNS = [
     ("underscore", re.compile(r"underscore(?:[.-]min)?(?:[.-]|@|/)v?(\d+\.\d+\.\d+)", re.I)),
     ("sweetalert2", re.compile(r"sweetalert2(?:\.all)?(?:\.min)?(?:[.-]|@|/)v?(\d+\.\d+\.\d+)", re.I)),
     ("chart.js", re.compile(r"chart(?:\.js)?(?:\.bundle)?(?:\.min)?(?:[.-]|@|/)v?(\d+\.\d+\.\d+)", re.I)),
+    ("zod", re.compile(r"\bzod(?:\.min)?(?:[.-]|@|/)v?(\d+\.\d+\.\d+)", re.I)),
 ]
 
 BANNER_PATTERNS = [
@@ -311,6 +322,7 @@ def scan_file_for_js_cves(rel_path, content, allow_network=False):
                     "verified": True,
                 })
     findings.extend(scan_nextjs_advisories_in_file(rel_path, content))
+    findings.extend(scan_npm_sca_advisories_in_file(rel_path, content))
     return findings
 
 # ==========================================================================
@@ -504,4 +516,173 @@ def scan_nextjs_advisories_in_file(rel_path, content):
                 "analyzer": "nextjs_advisory",
                 "verified": True,
             })
+    return findings
+
+
+# ==========================================================================
+# NPM SCA & Web3/Pinning Güvenlik Bültenleri (CVE-2026-62300 / GHSA-m5ph-mmg5-6w5h & zod)
+# ==========================================================================
+NPM_SCA_PACKAGE_RULES = {
+    "filecoin-pin": {
+        "rule_id": "SCA-ADV-001",
+        "below": "1.1.1",
+        "patched": "1.1.1",
+        "severity": "ORTA",
+        "cwe": "CWE-400",
+        "cvss": 6.5,
+        "cves": ["CVE-2026-62300", "GHSA-m5ph-mmg5-6w5h"],
+        "summary": (
+            "filecoin-pin < 1.1.1 paketinde sınırsız DAG sabitleme (Unbounded DAG pinning) "
+            "nedeniyle sunucu bellek/disk kaynaklarının tüketilmesi (DoS) zafiyeti (CVE-2026-62300 / GHSA-m5ph-mmg5-6w5h)."
+        ),
+    },
+    "zod": {
+        "rule_id": "SCA-ADV-002",
+        "below": "3.22.3",
+        "patched": "3.23.8",
+        "severity": "ORTA",
+        "cwe": "CWE-400",
+        "cvss": 5.3,
+        "cves": ["CVE-2023-4316"],
+        "summary": (
+            "zod < 3.22.3 şema doğrulama kütüphanesinde DoS / ReDoS zafiyeti (CVE-2023-4316). "
+            "RetireJS ve WSS şema doğrulama standartları gereği en güncel yama sürümünde tutulmalıdır."
+        ),
+    },
+}
+
+UNBOUNDED_PINNING_CALL_RE = re.compile(
+    r"""(?:ipfs|helia|pinning|filecoinPin|pinService|blockstore|dag)\s*\.\s*(?:pin\s*\.\s*add|addAll|dag\s*\.\s*(?:get|Import|export)|importCar)|\bpinning\.pinByHash\s*\(""",
+    re.I,
+)
+PINNING_BOUND_GUARD_RE = re.compile(
+    r"""\b(?:maxDepth|maxNodes|maxSize|maxBytes|maxBlocks|quota|timeout|AbortSignal|signal)\b""",
+    re.I,
+)
+
+
+def _extract_npm_manifest_versions(base_name, content):
+    """package.json, package-lock.json ve pnpm-lock.yaml içinden (paket, sürüm, satır, eşleşme) listesi döner."""
+    extracted = []
+    lines = content.splitlines()
+    if base_name == "package.json":
+        try:
+            pkg = json.loads(content)
+            for sec in ("dependencies", "devDependencies", "optionalDependencies"):
+                sec_dict = pkg.get(sec)
+                if isinstance(sec_dict, dict):
+                    for name, raw_v in sec_dict.items():
+                        if name in NPM_SCA_PACKAGE_RULES and isinstance(raw_v, str):
+                            line_no = next((i for i, l in enumerate(lines, 1) if f'"{name}"' in l), 1)
+                            extracted.append((name, raw_v, line_no, f'"{name}": "{raw_v}"'))
+        except Exception:
+            pass
+    elif base_name == "package-lock.json":
+        try:
+            lock = json.loads(content)
+            pkgs = lock.get("packages")
+            if isinstance(pkgs, dict):
+                for key, meta in pkgs.items():
+                    if not isinstance(meta, dict):
+                        continue
+                    name = key.split("node_modules/")[-1] if "node_modules/" in key else key
+                    ver = meta.get("version")
+                    if name in NPM_SCA_PACKAGE_RULES and isinstance(ver, str):
+                        line_no = next((i for i, l in enumerate(lines, 1) if f'"{key}"' in l or f'"{name}"' in l), 1)
+                        extracted.append((name, ver, line_no, f'{key}@{ver}'))
+            deps_v1 = lock.get("dependencies")
+            if isinstance(deps_v1, dict):
+                for name, meta in deps_v1.items():
+                    ver = meta.get("version") if isinstance(meta, dict) else None
+                    if name in NPM_SCA_PACKAGE_RULES and isinstance(ver, str):
+                        line_no = next((i for i, l in enumerate(lines, 1) if f'"{name}"' in l), 1)
+                        extracted.append((name, ver, line_no, f'"{name}": "{ver}"'))
+        except Exception:
+            pass
+    elif base_name == "pnpm-lock.yaml":
+        for pkg_name in NPM_SCA_PACKAGE_RULES:
+            # pnpm v6/v9 formatları: /filecoin-pin@1.1.0: veya 'filecoin-pin@1.1.0': veya filecoin-pin: version: 1.1.0
+            rx_inline = re.compile(rf"""['"/@]?{re.escape(pkg_name)}@(\d+\.\d+\.\d+)""")
+            for idx, line in enumerate(lines, 1):
+                m = rx_inline.search(line)
+                if m:
+                    extracted.append((pkg_name, m.group(1), idx, line.strip()[:120]))
+            rx_block = re.compile(rf"""^\s*['"]?{re.escape(pkg_name)}['"]?\s*:\s*$""")
+            for idx, line in enumerate(lines, 1):
+                if rx_block.match(line):
+                    for look_ahead in range(idx, min(idx + 5, len(lines))):
+                        vm = re.search(r"""(?:version|specifier)\s*:\s*['"]?[~^]?(\d+\.\d+\.\d+)""", lines[look_ahead])
+                        if vm:
+                            extracted.append((pkg_name, vm.group(1), look_ahead + 1, lines[look_ahead].strip()[:120]))
+                            break
+    return extracted
+
+
+def scan_npm_sca_advisories_in_file(rel_path, content):
+    """package.json, package-lock.json, pnpm-lock.yaml ve Web3/IPFS kaynak kodlarında CVE-2026-62300 / zod denetimi yapar."""
+    findings = []
+    low_path = rel_path.lower().replace("\\", "/")
+    base_name = os.path.basename(low_path)
+    lines = content.splitlines()
+
+    if base_name in ("package.json", "package-lock.json", "pnpm-lock.yaml"):
+        seen = set()
+        for pkg_name, raw_v, line_no, match_str in _extract_npm_manifest_versions(base_name, content):
+            rule = NPM_SCA_PACKAGE_RULES.get(pkg_name)
+            if not rule:
+                continue
+            if _ver_lt(raw_v, rule["below"]):
+                dedup_key = (pkg_name, raw_v)
+                if dedup_key in seen:
+                    continue
+                seen.add(dedup_key)
+                cve_str = ", ".join(rule["cves"])
+                findings.append({
+                    "rule_id": rule["rule_id"],
+                    "category": "Bağımlılık & SCA Güvenliği",
+                    "severity": rule["severity"],
+                    "cwe": rule["cwe"],
+                    "cvss": rule["cvss"],
+                    "title": f"Zafiyetli NPM Paketi: {pkg_name}@{raw_v} ({cve_str})",
+                    "file": rel_path,
+                    "line": line_no,
+                    "match": match_str,
+                    "description": rule["summary"],
+                    "fix": f"{pkg_name} bağımlılığını yamalı sürüme yükseltin: npm install {pkg_name}@>={rule['patched']}",
+                    "analyzer": "npm_sca_advisory",
+                    "verified": True,
+                })
+
+    if low_path.endswith((".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs")):
+        for idx, line in enumerate(lines, 1):
+            stripped = line.strip()
+            if stripped.startswith(("//", "#", "*", "/*")):
+                continue
+            if UNBOUNDED_PINNING_CALL_RE.search(line):
+                window_start = max(0, idx - 6)
+                window_end = min(len(lines), idx + 8)
+                context_window = "\n".join(lines[window_start:window_end])
+                if not PINNING_BOUND_GUARD_RE.search(context_window):
+                    findings.append({
+                        "rule_id": "WEB3-PIN-001",
+                        "category": "Kaynak Tüketimi & DoS (Web3/DAG)",
+                        "severity": "ORTA",
+                        "cwe": "CWE-400",
+                        "cvss": 6.5,
+                        "title": "Sınırsız DAG / IPFS Sabitleme Çağrısı (Unbounded DAG Pinning — CVE-2026-62300)",
+                        "file": rel_path,
+                        "line": idx,
+                        "match": stripped[:140],
+                        "description": (
+                            "IPFS/Filecoin/DAG sabitleme veya geçiş çağrısında maxDepth, maxNodes, maxSize/quota "
+                            "veya timeout/AbortSignal sınırı tespit edilmedi (CVE-2026-62300 / GHSA-m5ph-mmg5-6w5h DoS vektörü)."
+                        ),
+                        "fix": (
+                            "DAG/CID sabitleme ve derinlik analizi işlemlerinde açık maxDepth, maksimum düğüm sayısı (maxNodes), "
+                            "toplam boyut kotası (maxBytes/quota) ve AbortSignal.timeout() zorunlu tutun."
+                        ),
+                        "analyzer": "npm_sca_advisory",
+                        "verified": True,
+                    })
+
     return findings

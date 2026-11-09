@@ -63,6 +63,25 @@ class JsCveScannerTests(unittest.TestCase):
         self.assertIn("NEXT-ADV-004", edge_ids)
         self.assertIn("NEXT-ADV-005", edge_ids)
 
+    def test_npm_sca_lockfiles_and_unbounded_dag_pinning(self):
+        lock_json = '{"packages": {"node_modules/filecoin-pin": {"version": "1.1.0"}, "node_modules/zod": {"version": "3.21.4"}}}'
+        f_lock = js_cve_scanner.scan_file_for_js_cves("package-lock.json", lock_json, allow_network=False)
+        lock_ids = {x["rule_id"] for x in f_lock}
+        self.assertIn("SCA-ADV-001", lock_ids)
+        self.assertIn("SCA-ADV-002", lock_ids)
+
+        pnpm_yaml = "packages:\n  /filecoin-pin@1.0.9:\n    resolution: {integrity: sha512-xyz}\n"
+        f_pnpm = js_cve_scanner.scan_file_for_js_cves("pnpm-lock.yaml", pnpm_yaml, allow_network=False)
+        self.assertTrue(any(x["rule_id"] == "SCA-ADV-001" and "CVE-2026-62300" in x["title"] for x in f_pnpm))
+
+        pin_code = "export async function pinCid(ipfs, cid) {\n  return await ipfs.pin.add(cid);\n}\n"
+        f_pin = js_cve_scanner.scan_file_for_js_cves("src/pinning.ts", pin_code, allow_network=False)
+        self.assertTrue(any(x["rule_id"] == "WEB3-PIN-001" for x in f_pin))
+
+        bounded_code = "export async function pinCid(ipfs, cid) {\n  return await ipfs.pin.add(cid, { maxDepth: 8, maxBytes: 10485760, signal: AbortSignal.timeout(5000) });\n}\n"
+        f_bounded = js_cve_scanner.scan_file_for_js_cves("src/pinning.ts", bounded_code, allow_network=False)
+        self.assertFalse(any(x["rule_id"] == "WEB3-PIN-001" for x in f_bounded))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -611,12 +611,13 @@ def sast_scan_directory(root_path, profile="standard", scope_mode="full", diff_b
         except OSError:
             continue
 
-    # Faz 6C: Retire.js & Next.js tabanlı İstemci/CDN JavaScript Kütüphanesi CVE & Yama Taraması (.min.js dahil)
+    # Faz 6C: Retire.js, Next.js & NPM SCA tabanlı İstemci/CDN/Lockfile CVE & Yama Taraması (.min.js ve lockfile'lar dahil)
     js_target_files = list(scanned_files_list)
     for dirpath, dirnames, filenames in os.walk(root_path):
         dirnames[:] = [d for d in dirnames if d not in SAST_SKIP_DIRS]
         for fn in filenames:
-            if fn.lower().endswith(".min.js"):
+            fn_low = fn.lower()
+            if fn_low.endswith(".min.js") or fn_low in ("package-lock.json", "pnpm-lock.yaml"):
                 rel_min = os.path.relpath(os.path.join(dirpath, fn), root_path)
                 if rel_min not in js_target_files:
                     js_target_files.append(rel_min)
@@ -724,6 +725,21 @@ def _parse_npm_deps(root_path):
                 if deps:
                     return deps[:SAST_DEPS_MAX_PACKAGES], True
             except (OSError, ValueError):
+                pass
+        pnpm_path = os.path.join(cdir, "pnpm-lock.yaml")
+        if os.path.isfile(pnpm_path):
+            try:
+                with open(pnpm_path, "r", encoding="utf-8", errors="ignore") as f:
+                    pnpm_text = f.read(512 * 1024)
+                seen_pnpm = set()
+                for m in re.finditer(r"['\"/@ ]([a-zA-Z0-9._-]+)@(\d+\.\d+\.\d+)", pnpm_text):
+                    name, ver = m.group(1), m.group(2)
+                    if (name, ver) not in seen_pnpm:
+                        seen_pnpm.add((name, ver))
+                        deps.append((name, ver))
+                if deps:
+                    return deps[:SAST_DEPS_MAX_PACKAGES], True
+            except OSError:
                 pass
         pkg_path = os.path.join(cdir, "package.json")
         if os.path.isfile(pkg_path):
