@@ -549,6 +549,110 @@ NPM_SCA_PACKAGE_RULES = {
             "RetireJS ve WSS şema doğrulama standartları gereği en güncel yama sürümünde tutulmalıdır."
         ),
     },
+    "ag-psd": {
+        "rule_id": "SCA-ADV-004",
+        "below": "31.0.0",
+        "patched": "31.0.0",
+        "severity": "YÜKSEK",
+        "cwe": "CWE-400",
+        "cvss": 7.5,
+        "cves": ["CVE-2026-62297", "GHSA-qfx6-q44v-9qqw"],
+        "summary": (
+            "ag-psd < 31.0.0 paketinde özel hazırlanmış PSD dosya başlık boyutları (width/height) "
+            "ayrıştırılırken sınırsız bellek tahsisi nedeniyle bellek tükenmesi (OOM / DoS) zafiyeti."
+        ),
+    },
+    "nuxt": {
+        "rule_id": "SCA-ADV-005",
+        "below": "3.21.2",
+        "patched": "3.21.2",
+        "severity": "YÜKSEK",
+        "cwe": "CWE-287",
+        "cvss": 8.2,
+        "cves": ["CVE-2026-128077", "GHSA-r99w-jh2x-3mg9"],
+        "summary": (
+            "nuxt < 3.21.2 sürümlerinde istek yolunun (path) başında çift eğik çizgi (//) kullanımıyla "
+            "server/middleware yol ve yetkilendirme kontrollerinin atlatılması (Auth/Middleware Bypass)."
+        ),
+    },
+    "@sveltejs/kit": {
+        "rule_id": "SCA-ADV-006",
+        "below": "3.1.1",
+        "patched": "3.1.1",
+        "severity": "ORTA",
+        "cwe": "CWE-248",
+        "cvss": 6.5,
+        "cves": ["CVE-2026-128117", "GHSA-mw6w-2fmv-pvw3"],
+        "summary": (
+            "@sveltejs/kit < 3.1.1 sürümlerinde reroute kancası hatalı biçimlendirilmiş yol adlarını "
+            "yeniden yazdığında adapter-node üzerinde yakalanamayan URIError ile sunucu çökmesi (DoS)."
+        ),
+    },
+    "@sveltejs/adapter-vercel": {
+        "rule_id": "SCA-ADV-007",
+        "below": "6.3.5",
+        "patched": "6.3.5",
+        "severity": "ORTA",
+        "cwe": "CWE-74",
+        "cvss": 5.3,
+        "cves": ["CVE-2026-128121", "GHSA-jf9x-2fg2-hx4w"],
+        "summary": (
+            "@sveltejs/adapter-vercel < 6.3.5 sürümlerinde prerender edilen yolların Vercel yönlendirme "
+            "yapılandırmasında Regex olarak yorumlanması (Route/Config Injection)."
+        ),
+    },
+    "@sveltejs/adapter-cloudflare": {
+        "rule_id": "SCA-ADV-008",
+        "below": "7.2.10",
+        "patched": "7.2.10",
+        "severity": "ORTA",
+        "cwe": "CWE-93",
+        "cvss": 5.3,
+        "cves": ["CVE-2026-128122", "GHSA-5wg4-q3ww-283h"],
+        "summary": (
+            "@sveltejs/adapter-cloudflare < 7.2.10 sürümlerinde prerender yönlendirme yolları üzerinden "
+            "üretilen _redirects dosyasına keyfi kural enjeksiyonu (Redirect/Rule Injection)."
+        ),
+    },
+    "@sveltejs/adapter-node": {
+        "rule_id": "SCA-ADV-009",
+        "below": "5.5.8",
+        "patched": "5.5.8",
+        "severity": "ORTA",
+        "cwe": "CWE-400",
+        "cvss": 6.5,
+        "cves": ["CVE-2026-128123", "GHSA-rqw3-x7hx-mm3p"],
+        "summary": (
+            "@sveltejs/adapter-node < 5.5.8 sürümlerinde belirli isteklerin fetch üzerinden proxy'lenmesi "
+            "sırasında sunucu çökmesi (DoS) zafiyeti."
+        ),
+    },
+    "@opentelemetry/instrumentation-http": {
+        "rule_id": "SCA-ADV-010",
+        "below": "0.222.0",
+        "patched": "0.222.0",
+        "severity": "ORTA",
+        "cwe": "CWE-532",
+        "cvss": 5.3,
+        "cves": ["CVE-2026-128080", "GHSA-3v2p-hm54-8qcq"],
+        "summary": (
+            "@opentelemetry/instrumentation-http < 0.222.0 sürümlerinde hassas HTTP başlık/sorgu "
+            "bilgilerinin log ve izleme (trace) kayıtlarına sızması (CWE-532 / Bilgi İfşası)."
+        ),
+    },
+    "astro": {
+        "rule_id": "SCA-ADV-011",
+        "below": "7.4.5",
+        "patched": "7.4.5",
+        "severity": "DÜŞÜK",
+        "cwe": "CWE-79",
+        "cvss": 3.7,
+        "cves": ["CVE-2026-126361", "GHSA-mh32-jxcr-mh9f"],
+        "summary": (
+            "astro < 7.4.5 sürümlerinde dinamik etiket adlarında (dynamic tag names) öznitelik "
+            "enjeksiyonu yoluyla XSS zafiyeti."
+        ),
+    },
 }
 
 UNBOUNDED_PINNING_CALL_RE = re.compile(
@@ -684,5 +788,85 @@ def scan_npm_sca_advisories_in_file(rel_path, content):
                         "analyzer": "npm_sca_advisory",
                         "verified": True,
                     })
+
+        # 3) Nuxt / Nitro server/middleware çift slash (//) bypass kontrolü (CVE-2026-128077)
+        if ("server/middleware" in low_path or "middleware" in low_path) and re.search(
+            r"""(?:event\.path|url\.pathname|req\.url)\s*\.\s*startsWith\s*\(\s*['"]\/[a-zA-Z0-9_-]+""",
+            content,
+        ):
+            if not re.search(r"""replace\s*\(\s*\/\^\\\/\+|\bnormalizeURL\b|\bcleanDoubleSlashes\b""", content):
+                for idx, ln in enumerate(lines, start=1):
+                    if ".startsWith(" in ln and any(k in ln for k in ("event.path", "url.pathname", "req.url")):
+                        findings.append({
+                            "rule_id": "SCA-ADV-012",
+                            "category": "Yönlendirme ve Yetkilendirme Güvenliği (CVE-2026-128077)",
+                            "severity": "YÜKSEK",
+                            "cwe": "CWE-287",
+                            "cvss": 8.2,
+                            "title": "Nuxt/Nitro Middleware Çift Slash (//) Yol Normalizasyon Eksikliği (CVE-2026-128077)",
+                            "file": rel_path,
+                            "line": idx,
+                            "match": ln.strip()[:120],
+                            "description": (
+                                "Middleware içinde yol kontrolü (startsWith('/admin') vb.) yapılırken baştaki çoklu eğik çizgiler "
+                                "(//admin) normalize edilmiyor. Saldırganlar // önekiyle yetkilendirme kontrolünü atlatabilir."
+                            ),
+                            "fix": "Yol kontrolünden önce path = path.replace(/^\\/+/, '/') veya ufo.cleanDoubleSlashes(path) uygulayın ve Nuxt >= 3.21.2 kullanın.",
+                            "analyzer": "npm_sca_advisory",
+                            "verified": True,
+                        })
+                        break
+
+        # 4) İkili (Binary) PSD / Görsel Ayrıştırıcılarında Boyut & Piksel Sınırı Eksikliği (CVE-2026-62297)
+        if re.search(r"""\breadPsd\s*\(""", content) and not re.search(
+            r"""\b(?:maxWidth|maxHeight|MAX_DIMENSION|MAX_PIXELS|byteLength|skipLayerImageData|skipCompositeImageData)\b""",
+            content,
+        ):
+            for idx, ln in enumerate(lines, start=1):
+                if "readPsd" in ln:
+                    findings.append({
+                        "rule_id": "SCA-ADV-013",
+                        "category": "Dosya İşleme & DoS Güvenliği (CVE-2026-62297)",
+                        "severity": "YÜKSEK",
+                        "cwe": "CWE-400",
+                        "cvss": 7.5,
+                        "title": "ag-psd readPsd() Çağrısında Boyut/Piksel Sınırı Eksikliği (CVE-2026-62297)",
+                        "file": rel_path,
+                        "line": idx,
+                        "match": ln.strip()[:120],
+                        "description": (
+                            "ag-psd readPsd() çağrılmadan önce dosya boyutu ve PSD başlık piksel boyutları (maxWidth/maxHeight) "
+                            "doğrulanmıyor; özel hazırlanmış PSD dosyaları bellek tükenmesine (OOM DoS) yol açabilir."
+                        ),
+                        "fix": "ag-psd >= 31.0.0 sürümüne güncelleyin ve ayrıştırma öncesi maksimum dosya boyutu ile başlık piksel sınırlarını doğrulayın.",
+                        "analyzer": "npm_sca_advisory",
+                        "verified": True,
+                    })
+                    break
+
+    # 5) Astro dinamik etiket (Dynamic Tag) enjeksiyon kontrolü (.astro dosyaları - CVE-2026-126361)
+    if low_path.endswith(".astro"):
+        if re.search(r"""Astro\.(?:props|url\.searchParams)""", content) and re.search(r"""<[A-Z][A-Za-z0-9_]*\b""", content):
+            if re.search(r"""const\s+[A-Z][A-Za-z0-9_]*\s*=\s*(?:Astro\.props|Astro\.url)""", content) and not re.search(
+                r"""ALLOWED_TAGS|VALID_TAGS|whitelist|allowlist|includes\s*\(""", content, re.I
+            ):
+                findings.append({
+                    "rule_id": "SCA-ADV-014",
+                    "category": "Astro Bileşen Güvenliği (CVE-2026-126361)",
+                    "severity": "ORTA",
+                    "cwe": "CWE-79",
+                    "cvss": 5.4,
+                    "title": "Astro Dinamik Etiket Adına Doğrudan Kullanıcı Girdisi Bağlanması (CVE-2026-126361)",
+                    "file": rel_path,
+                    "line": 1,
+                    "match": "Dinamik Astro etiketi (<Element />)",
+                    "description": (
+                        "Astro bileşeninde dinamik etiket adı doğrudan kullanıcı/prop girdisinden alınıyor. "
+                        "astro < 7.4.5 sürümlerinde öznitelik enjeksiyonu ile XSS oluşabilir."
+                    ),
+                    "fix": "astro >= 7.4.5 kullanın ve dinamik etiket adını yalnızca sabit bir beyaz listeden (ALLOWED_TAGS) seçin.",
+                    "analyzer": "npm_sca_advisory",
+                    "verified": True,
+                })
 
     return findings

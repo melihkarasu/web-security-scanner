@@ -26,6 +26,7 @@ CLI'sını gerçek bir subprocess olarak yönetir ve üretilen tüm artefaktlar�
 
 import json
 import os
+import re
 import shutil
 import signal
 import sqlite3
@@ -45,6 +46,63 @@ SEVERITY_MAP = {
 }
 
 SCAN_MODES = ("quick", "standard", "deep")
+
+# Strix 4719329 Uyarlaması: Bundled Caido Proxy HTTPQL Katı Gramer Kuralları
+CAIDO_HTTPQL_GRAMMAR_PROMPT = (
+    "CAIDO HTTPQL GRAMMAR RULES (Strict):\n"
+    "- A clause is namespace.field.operator:value with NO whitespace inside the clause.\n"
+    "- Combine clauses with AND / OR (case-insensitive) and parentheses. There is NO NOT, &&, or ||; "
+    "negate with ne, ncont, nlike, nregex.\n"
+    "- Valid fields ONLY:\n"
+    "  * req: method, host, path, query, ext, raw (string); port, len (integer); created_at (date); tls (boolean).\n"
+    "  * resp: code, len, roundtrip (integer); raw (string).\n"
+    "  * row.id (integer).\n"
+    "  * No other field exists (req.url, resp.status, req.header, req.body are INVALID; match headers/body via req.raw / resp.raw).\n"
+    "- Operators & values:\n"
+    "  * Integer (port, len, code, roundtrip, row.id): eq, ne, gt, gte, lt, lte with a BARE number (e.g., resp.code.eq:200, NEVER resp.code.eq:\"200\").\n"
+    "  * String (method, host, path, query, ext, raw): eq, ne, cont, ncont, like, nlike, regex, nregex with a DOUBLE-QUOTED string (e.g., req.method.eq:\"POST\", NEVER unquoted or single-quoted).\n"
+    "  * Boolean (req.tls): eq, ne with bare true or false.\n"
+)
+
+_HTTPQL_VALID_FIELDS = {
+    "req.method": "str", "req.host": "str", "req.path": "str", "req.query": "str",
+    "req.ext": "str", "req.raw": "str", "req.port": "int", "req.len": "int",
+    "req.created_at": "date", "req.tls": "bool",
+    "resp.code": "int", "resp.len": "int", "resp.roundtrip": "int", "resp.raw": "str",
+    "row.id": "int",
+}
+
+
+def validate_caido_httpql(query: str) -> dict:
+    """Caido HTTPQL sorgusunu Strix 4719329 gramerine göre doğrular ve yaygın LLM hatalarını raporlar."""
+    q = (query or "").strip()
+    if not q:
+        return {"valid": True, "query": "", "errors": []}
+    errors = []
+    if re.search(r"(?:^|\s)NOT(?:\s|\()", q, re.I) or "&&" in q or "||" in q:
+        errors.append("HTTPQL içinde NOT, && veya || kullanılamaz; ne, ncont, nlike, nregex veya AND/OR kullanın.")
+    for m in re.finditer(r"\b(req|resp|row)\.([a-zA-Z0-9_]+)\.([a-zA-Z0-9_]+):([^\s\)]+)", q):
+        ns_field = f"{m.group(1)}.{m.group(2)}"
+        op = m.group(3).lower()
+        val = m.group(4)
+        ftype = _HTTPQL_VALID_FIELDS.get(ns_field)
+        if not ftype:
+            errors.append(f"Geçersiz HTTPQL alanı: '{ns_field}' (başlık/gövde için req.raw veya resp.raw kullanın).")
+            continue
+        if ftype == "int":
+            if op not in ("eq", "ne", "gt", "gte", "lt", "lte"):
+                errors.append(f"Tam sayı alanı '{ns_field}' için geçersiz operatör: '{op}'.")
+            if val.startswith(('"', "'")) or not re.fullmatch(r"\d+", val):
+                errors.append(f"Tam sayı alanı '{ns_field}' tırnaksız sayı olmalıdır (ör. {ns_field}.{op}:200).")
+        elif ftype == "str":
+            if op not in ("eq", "ne", "cont", "ncont", "like", "nlike", "regex", "nregex"):
+                errors.append(f"Metin alanı '{ns_field}' için geçersiz operatör: '{op}'.")
+            if not (val.startswith('"') and val.endswith('"')):
+                errors.append(f"Metin alanı '{ns_field}' çift tırnak içinde olmalıdır (ör. {ns_field}.{op}:\"...\").")
+        elif ftype == "bool":
+            if op not in ("eq", "ne") or val not in ("true", "false"):
+                errors.append("req.tls alanı yalnızca eq/ne ve tırnaksız true/false kabul eder.")
+    return {"valid": len(errors) == 0, "query": q, "errors": errors}
 
 PROVIDER_MODEL_PREFIX = {
     "openai": "openai/",
@@ -771,8 +829,12 @@ class StrixManager:
                 cmd += ["--max-budget", str(max_budget)]
             if fail_on in ("critical", "high", "medium", "low", "info"):
                 cmd += ["--fail-on", fail_on]
-            if instruction:
-                cmd += ["--instruction-file", _write("instruction.txt", instruction, 8000)]
+            merged_instruction = (
+                f"{instruction.strip()}\n\n{CAIDO_HTTPQL_GRAMMAR_PROMPT}"
+                if instruction and instruction.strip()
+                else CAIDO_HTTPQL_GRAMMAR_PROMPT
+            )
+            cmd += ["--instruction-file", _write("instruction.txt", merged_instruction, 12000)]
             if scope_mode in ("auto", "diff", "full"):
                 cmd += ["--scope-mode", scope_mode]
                 if scope_mode == "diff" and diff_base:

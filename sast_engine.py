@@ -31,7 +31,7 @@ SAST_SKIP_FILES = {
     "composer.lock", "Cargo.lock", "poetry.lock"
 }
 SAST_CODE_EXTS = {
-    ".js", ".ts", ".jsx", ".tsx", ".html", ".htm", ".vue", ".ejs", ".twig", ".hbs", ".svelte", ".mjs", ".cjs",
+    ".js", ".ts", ".jsx", ".tsx", ".html", ".htm", ".vue", ".ejs", ".twig", ".hbs", ".svelte", ".astro", ".mjs", ".cjs",
     ".py", ".php", ".java", ".go", ".rb", ".rs", ".cs", ".sh",
     ".env", ".yml", ".yaml", ".tf", ".json", ".ini", ".conf", ".htaccess"
 }

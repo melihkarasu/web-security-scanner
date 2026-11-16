@@ -82,6 +82,49 @@ class JsCveScannerTests(unittest.TestCase):
         f_bounded = js_cve_scanner.scan_file_for_js_cves("src/pinning.ts", bounded_code, allow_network=False)
         self.assertFalse(any(x["rule_id"] == "WEB3-PIN-001" for x in f_bounded))
 
+    def test_nov16_2026_radar_advisories_and_httpql(self):
+        import json, strix_engine, active_scan_engine
+        pkg_json = json.dumps({
+            "dependencies": {
+                "ag-psd": "30.1.0",
+                "nuxt": "3.21.0",
+                "@sveltejs/kit": "3.1.0",
+                "@sveltejs/adapter-vercel": "6.3.4",
+                "@sveltejs/adapter-cloudflare": "7.2.9",
+                "@sveltejs/adapter-node": "5.5.7",
+                "@opentelemetry/instrumentation-http": "0.221.0",
+                "astro": "7.4.4",
+            }
+        })
+        findings = js_cve_scanner.scan_file_for_js_cves("package.json", pkg_json, allow_network=False)
+        rule_ids = {f["rule_id"] for f in findings}
+        for rid in ("SCA-ADV-004", "SCA-ADV-005", "SCA-ADV-006", "SCA-ADV-007", "SCA-ADV-008", "SCA-ADV-009", "SCA-ADV-010", "SCA-ADV-011"):
+            self.assertIn(rid, rule_ids)
+
+        f_nuxt = js_cve_scanner.scan_file_for_js_cves(
+            "server/middleware/auth.ts",
+            'export default defineEventHandler((event) => { if (event.path.startsWith("/admin")) { return; } })',
+            allow_network=False,
+        )
+        self.assertTrue(any(f["rule_id"] == "SCA-ADV-012" for f in f_nuxt))
+
+        f_psd = js_cve_scanner.scan_file_for_js_cves(
+            "src/psd.ts",
+            'import { readPsd } from "ag-psd"; export const parse = (buf) => readPsd(buf);',
+            allow_network=False,
+        )
+        self.assertTrue(any(f["rule_id"] == "SCA-ADV-013" for f in f_psd))
+
+        f_astro = js_cve_scanner.scan_file_for_js_cves(
+            "src/components/Dynamic.astro",
+            "---\nconst Element = Astro.props.tag;\n---\n<Element />",
+            allow_network=False,
+        )
+        self.assertTrue(any(f["rule_id"] == "SCA-ADV-014" for f in f_astro))
+
+        self.assertTrue(strix_engine.validate_caido_httpql('req.method.eq:"POST" AND resp.code.eq:200')["valid"])
+        self.assertFalse(strix_engine.validate_caido_httpql('resp.code.eq:"200" && NOT req.url.cont:/admin')["valid"])
+
 
 if __name__ == "__main__":
     unittest.main()

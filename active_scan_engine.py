@@ -1062,6 +1062,90 @@ def test_hpp_and_cache_poisoning(client, base_url):
                 })
                 break
 
+    # 3. Nuxt / Nitro Çift Slash (//) Middleware & Yetkilendirme Atlatma Testi (CVE-2026-128077 / GHSA-r99w-jh2x-3mg9)
+    findings.extend(test_path_normalization_bypass(client, base_url))
+
+    # 4. SvelteKit URIError & Proxy Crash Kontrolleri (Güvenli Mod / Non-Destructive - CVE-2026-128117 & CVE-2026-128123)
+    findings.extend(test_sveltekit_urierror_probe(client, base_url))
+
+    return findings
+
+
+def test_path_normalization_bypass(client, base_url):
+    """CVE-2026-128077 (Nuxt/Nitro) kapsamında 401/403 dönen uç noktaların // (çift eğik çizgi) önekiyle 200 OK dönüp dönmediğini denetler."""
+    findings = []
+    parsed = urllib.parse.urlparse(base_url)
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    candidate_paths = []
+    cur_path = parsed.path if parsed.path and parsed.path != "/" else ""
+    if cur_path:
+        candidate_paths.append(cur_path)
+    for p in ("/admin", "/api/admin", "/dashboard", "/internal"):
+        if p not in candidate_paths:
+            candidate_paths.append(p)
+
+    not_found_body = None
+    for path in candidate_paths[:4]:
+        norm_url = f"{origin}{path}"
+        base_resp = client.get(norm_url)
+        if base_resp.get("error") or base_resp.get("status") not in (401, 403):
+            continue
+        clean_rel = path.lstrip("/")
+        if not clean_rel:
+            continue
+        dbl_url = f"{origin}//{clean_rel}"
+        dbl_resp = client.get(dbl_url)
+        if not dbl_resp.get("error") and dbl_resp.get("status") == 200:
+            body = dbl_resp.get("body") or ""
+            if len(body.strip()) < 32:
+                continue
+            if not_found_body is None:
+                nf_resp = client.get(f"{origin}/wss-nonexistent-404-probe-9182")
+                not_found_body = (nf_resp.get("body") or "") if not nf_resp.get("error") else ""
+            if not_found_body and _normal_similarity(body, not_found_body) > 0.90:
+                continue
+            findings.append({
+                "test": "Path Normalization & Middleware Bypass",
+                "severity": "YÜKSEK",
+                "title": f"Çift Eğik Çizgi (//) ile Middleware / Yetkilendirme Atlatma (CVE-2026-128077): {path}",
+                "url": dbl_url,
+                "param": "URL Path (//)",
+                "payload": f"//{clean_rel}",
+                "evidence": (
+                    f"Normal uç nokta ({norm_url}) HTTP {base_resp['status']} döndürürken, çift eğik çizgili "
+                    f"istek ({dbl_url}) HTTP 200 OK ({len(body)} bayt) döndürdü."
+                ),
+                "cwe": "CWE-287",
+                "fix": (
+                    "Nuxt >= 3.21.2 sürümüne güncelleyin ve sunucu middleware katmanında yol eşleştirmeden önce "
+                    r"çoklu eğik çizgileri normalize edin (path.replace(/^/+/, '/'))."
+                ),
+            })
+            break
+    return findings
+
+
+def test_sveltekit_urierror_probe(client, base_url):
+    """CVE-2026-128117 (@sveltejs/kit reroute URIError) ve CVE-2026-128123 (@sveltejs/adapter-node proxy DoS) güvenli mod anomalisi testi."""
+    findings = []
+    parsed = urllib.parse.urlparse(base_url)
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    probe_url = f"{origin}/%E0%A4%A"
+    resp = client.get(probe_url)
+    body = resp.get("body") or ""
+    status = resp.get("status") or 0
+    if status >= 500 and any(tok in body for tok in ("URIError", "URI malformed", "decodeURI", "decodeURIComponent", "@sveltejs/kit", "adapter-node")):
+        findings.append({
+            "test": "SvelteKit URIError & Proxy Crash Check",
+            "severity": "ORTA",
+            "title": "Bozuk Yüzdelik Kodlamada Yakalanamayan URIError / Sunucu Hatası (CVE-2026-128117)",
+            "url": probe_url,
+            "param": "URL Path (%E0%A4%A)",
+            "payload": "/%E0%A4%A",
+            "evidence": f"Bozuk UTF-8 yüzdelik kodlama isteğinde sunucu HTTP {status} ve URIError izi döndürdü: {_excerpt(body, 'URI', 140)}",
+            "cwe": "CWE-248",
+            "fix": "@sveltejs/kit >= 3.1.1 ve @sveltejs/adapter-node >= 5.5.8 sürümlerine güncelleyin; özel reroute kancalarında decodeURIComponent çağrılarını try/catch içine alın.",
+        })
     return findings
 
 
