@@ -43,6 +43,41 @@ TEST_NAME = "Tehdit İstihbaratı (OSV / NVD / CISA KEV)"
 NOTE = ("Sürüm eşleşmeleri doğrulanmalıdır: dağıtımlar güvenlik yamalarını sürüm numarasını "
         "değiştirmeden geri taşıyabilir (backport).")
 
+# --- Oracle MySQL CPU yerel zafiyet önbelleği (NVD gecikmelere karşı) ---
+# Kaynaklar: Oracle Critical Patch Update advisories + NVD kayıtları.
+# (min_inclusive, max_inclusive, cve, severity, özet) — 0.0 = tüm alt sürümler
+MYSQL_VERSION_CVES = [
+    # Ekim 2026 CPU / son hafta bültenleri (CVE-2026-114952: client programs auth bypass, CVSS 9.1)
+    ((8, 4, 0), (8, 4, 13), "CVE-2026-114952", "KRİTİK",
+     "MySQL client programs bileşeninde kimlik doğrulamasız uzaktan kritik veri erişimi/değiştirme (CVSS 9.1)"),
+    ((9, 7, 0), (9, 7, 4), "CVE-2026-114952", "KRİTİK",
+     "MySQL client programs bileşeninde kimlik doğrulamasız uzaktan kritik veri erişimi/değiştirme (CVSS 9.1)"),
+    ((26, 10, 0), (26, 10, 0), "CVE-2026-114952", "KRİTİK",
+     "MySQL client programs bileşeninde kimlik doğrulamasız uzaktan kritik veri erişimi/değiştirme (CVSS 9.1)"),
+    # Temmuz 2026 CPU (CVE-2026-61081: Performance Schema bilgi ifşası, CVSS 2.7)
+    ((8, 0, 0), (8, 0, 43), "CVE-2026-61081", "DÜŞÜK",
+     "Performance Schema yüksek yetkili saldırgana kısmi veri okuma imkânı (CVSS 2.7)"),
+    ((8, 4, 0), (8, 4, 6), "CVE-2026-61081", "DÜŞÜK",
+     "Performance Schema yüksek yetkili saldırgana kısmi veri okuma imkânı (CVSS 2.7)"),
+    # Ekim 2025 CPU (InnoDB DoS, CVSS 4.9 — yüksek yetkili)
+    ((8, 0, 0), (8, 0, 43), "CVE-2025-53044", "ORTA",
+     "InnoDB bileşeninde tam DoS (çökme/kilitlenme) (CVSS 4.9, high-priv)"),
+    ((8, 4, 0), (8, 4, 6), "CVE-2025-53044", "ORTA",
+     "InnoDB bileşeninde tam DoS (çökme/kilitlenme) (CVSS 4.9, high-priv)"),
+    ((9, 0, 0), (9, 4, 0), "CVE-2025-53044", "ORTA",
+     "InnoDB bileşeninde tam DoS (çökme/kilitlenme) (CVSS 4.9, high-priv)"),
+    # Nisan 2025 CPU (Optimizer DoS, CVSS 6.5 — düşük yetkili)
+    ((8, 0, 0), (8, 0, 41), "CVE-2025-30688", "ORTA",
+     "Optimizer bileşeninde tam DoS (CVSS 6.5, low-priv)"),
+    ((8, 4, 0), (8, 4, 4), "CVE-2025-30688", "ORTA",
+     "Optimizer bileşeninde tam DoS (CVSS 6.5, low-priv)"),
+    ((9, 0, 0), (9, 2, 0), "CVE-2025-30688", "ORTA",
+     "Optimizer bileşeninde tam DoS (CVSS 6.5, low-priv)"),
+    # Ocak 2025 CPU (InnoDB DoS, CVSS 4.9)
+    ((8, 0, 0), (8, 0, 40), "CVE-2025-21490", "ORTA",
+     "InnoDB bileşeninde tam DoS (CVSS 4.9, high-priv)"),
+]
+
 SERVER_PRODUCTS = {
     "nginx": ("nginx", (("f5", "nginx"), ("nginx", "nginx"))),
     "apache": ("Apache HTTP Server", (("apache", "http_server"),)),
@@ -53,6 +88,7 @@ SERVER_PRODUCTS = {
     "openresty": ("OpenResty", (("openresty", "openresty"),)),
     "caddy": ("Caddy", (("caddyserver", "caddy"),)),
     "tomcat": ("Apache Tomcat", (("apache", "tomcat"),)),
+    "mysql": ("MySQL Server", (("oracle", "mysql"),)),
     "wordpress": ("WordPress", (("wordpress", "wordpress"),)),
     "drupal": ("Drupal", (("drupal", "drupal"),)),
 }
@@ -86,8 +122,25 @@ def extract_components(headers=None, html="", fingerprints=None):
         seen.add((kind, key, version))
         if kind == "server":
             name, cpes = SERVER_PRODUCTS[key]
-            comps.append({"kind": "server", "key": key, "name": name, "version": version, "cpes": list(cpes),
-                          "source": source, "evidence": evidence[:200]})
+            comp = {"kind": "server", "key": key, "name": name, "version": version, "cpes": list(cpes),
+                    "source": source, "evidence": evidence[:200]}
+            if key == "mysql":
+                # Oracle CPU CVE'leri NVD'de gecikmeli yayınlanır; yerel sürüm aralığı önbelleğiyle eşleştir.
+                try:
+                    v = tuple(int(x) for x in version.split(".")[:3])
+                except ValueError:
+                    v = None
+                if v and len(v) == 3:
+                    local = []
+                    for lo, hi, cve, sev, summary in MYSQL_VERSION_CVES:
+                        if lo <= v <= hi and cve not in [x["id"] for x in local]:
+                            local.append({"id": cve, "severity": {"KRİTİK": "CRITICAL", "YÜKSEK": "HIGH",
+                                                                  "ORTA": "MEDIUM", "DÜŞÜK": "LOW"}.get(sev, "MEDIUM"),
+                                          "summary": summary + " — Yamalı sürüm için Oracle CPU bültenine bakın (kaynak: Oracle/nvd.nist.gov)",
+                                          "source": "local-cpu-cache"})
+                    if local:
+                        comp["local_vulns"] = local
+            comps.append(comp)
         else:
             comps.append({"kind": "js", "key": key, "name": key, "npm": JS_NPM_NAME.get(key, key),
                           "version": version, "source": source, "evidence": evidence[:200]})
@@ -325,6 +378,11 @@ def run_threat_intel(headers=None, html="", fingerprints=None, emit=None):
     findings, nvd_calls = [], 0
     for comp in comps:
         vulns, seen_ids = [], set()
+        # Yerel Oracle CPU önbelleği (MySQL) — NVD gecikmesine karşı anında eşleşme
+        for v in comp.get("local_vulns") or []:
+            if v.get("id") not in seen_ids:
+                seen_ids.add(v.get("id"))
+                vulns.append(v)
         try:
             if comp["kind"] == "js":
                 plan = [("osv:npm:%s:%s" % (comp["npm"], comp["version"]),

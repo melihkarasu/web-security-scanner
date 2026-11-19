@@ -1288,10 +1288,31 @@ def run_ai_sast_audit(root_path, ai_config, profile="standard", scope_mode="full
 # Resmi PHP 2026 Güvenlik Bülteni (https://www.php.net/archive/2026.php) Çözüm & Yapılandırma Motoru
 # =============================================================
 PHP_PATCHED_VERSIONS = {
-    "8.5": "8.5.12",
-    "8.4": "8.4.27",
-    "8.3": "8.3.36",
-    "8.2": "8.2.35",
+    "8.5": "8.5.13",
+    "8.4": "8.4.28",
+    "8.3": "8.3.37",
+    "8.2": "8.2.36",
+}
+
+# 19 Kasım 2026 güvenlik sürümleri — CVSS/kritiklik: GHSA (php/php-src) resmi kayıtları
+PHP_NOV_2026_CVES = {
+    "CVE-2026-129474": ("KRİTİK", "Core: magic method backtrace use-after-free RCE"),
+    "CVE-2026-129182": ("KRİTİK", "Core: last_fatal_error_backtrace global UAF (shutdown sonrası) RCE"),
+    "CVE-2026-129496": ("KRİTİK", "Date: timezone cache use-after-free RCE"),
+    "CVE-2026-129481": ("KRİTİK", "Session: yarıda kesilen session shutdown UAF RCE"),
+    "CVE-2026-129289": ("KRİTİK", "FPM: okunmamış HTTP gövdesi üzerinden request smuggling"),
+    "CVE-2026-126714": ("KRİTİK", "Session: kısmen üzerine yazılan session dosyaları RCE"),
+    "CVE-2026-115560": ("KRİTİK", "Session: serializer uyuşmazlığı RCE"),
+    "CVE-2026-129291": ("YÜKSEK", "FPM: epoll use-after-free yerel yetki yükseltme"),
+    "CVE-2026-128064": ("YÜKSEK", "Streams: büyük/küçük harf karışık HTTPS/FTPS URL'leri düz metin sızıntısı"),
+    "CVE-2026-127960": ("YÜKSEK", "SAPI: katlanmış HTTP yanıt başlıkları DoS"),
+    "CVE-2026-128090": ("YÜKSEK", "Phar: OpenSSL imza algoritma düşürme atlatma"),
+    "CVE-2026-129538": ("ORTA", "CGI: PATH_INFO düzeltmesi sırasında OOB read/write"),
+    "CVE-2026-129292": ("ORTA", "FPM: status endpoint XSS (user/script alanları)"),
+    "CVE-2026-129501": ("ORTA", "DOM: XML serileştirme sırasında double free"),
+    "CVE-2026-129506": ("ORTA", "SOAP: DTD entity işlenmesinde UAF"),
+    "CVE-2026-15353": ("ORTA", "SOAP: hatalı dizi boyutları üzerinden bilgi ifşası"),
+    "CVE-2026-129438": ("ORTA", "URI: aşırı büyük girdi için hatalı RFC 3986 serileştirme"),
 }
 
 PHP_OFFICIAL_ADVISORY_URL = "https://www.php.net/archive/2026.php"
@@ -1299,7 +1320,7 @@ PHP_OFFICIAL_ADVISORY_URL = "https://www.php.net/archive/2026.php"
 def remediate_php_advisory_directory(root_path, apply_fixes=True):
     """
     https://www.php.net/archive/2026.php resmi güvenlik bültenine dayanarak hedef proje dizinindeki
-    Dockerfile (resmi yamalı PHP 8.5.12 / 8.4.27 / 8.3.36 / 8.2.35 sürümüne yükseltme — birincil çözüm)
+    Dockerfile (resmi yamalı PHP 8.5.13 / 8.4.28 / 8.3.37 / 8.2.36 sürümüne yükseltme — birincil çözüm)
     ve php.ini / .user.ini / PHP-FPM havuz (*.conf) dosyalarını (geçici bülten önlemleri) denetler,
     isteğe bağlı olarak .bak yedekli düzeltmeleri uygular.
     """
@@ -1314,7 +1335,7 @@ def remediate_php_advisory_directory(root_path, apply_fixes=True):
             fpath = os.path.join(dirpath, fn)
             rel_path = os.path.relpath(fpath, root_path)
 
-            # 1) Birincil Çözüm: Dockerfile içinde resmi PHP imaj sürümü yükseltme (8.5.12 / 8.4.27 / 8.3.36 / 8.2.35)
+            # 1) Birincil Çözüm: Dockerfile içinde resmi PHP imaj sürümü yükseltme (8.5.13 / 8.4.28 / 8.3.37 / 8.2.36)
             if low in ("dockerfile", "containerfile") or low.startswith("dockerfile."):
                 try:
                     content = open(fpath, "r", encoding="utf-8", errors="replace").read()
@@ -1413,7 +1434,7 @@ def remediate_php_advisory_directory(root_path, apply_fixes=True):
         "modified_files_count": len(actions),
         "actions": actions,
         "primary_solution": {
-            "summary": "Resmi PHP paket kaynaklarından yamalı sürüme (8.5.12, 8.4.27, 8.3.36, 8.2.35) yükseltin ve tüm PHP işçilerini (FPM/Apache) tam yeniden başlatın.",
+            "summary": "Resmi PHP paket kaynaklarından yamalı sürüme (8.5.13, 8.4.28, 8.3.37, 8.2.36) yükseltin ve tüm PHP işçilerini (FPM/Apache) tam yeniden başlatın.",
             "debian_ubuntu": r"sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install --only-upgrade -y -o Dpkg::Options::=\"--force-confdef\" -o Dpkg::Options::=\"--force-confold\" $(dpkg-query -W -f='${db:Status-Abbrev} ${binary:Package}\n' | awk '/^ii  php[0-9]+\.[0-9]+-/{print $2}') && (sudo systemctl restart php*-fpm 2>/dev/null || sudo systemctl restart apache2 2>/dev/null)",
             "rhel_almalinux": "sudo dnf clean all && sudo dnf upgrade 'php*' -y && (sudo systemctl restart php-fpm 2>/dev/null || sudo systemctl restart httpd 2>/dev/null)",
         },

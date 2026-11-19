@@ -495,21 +495,21 @@ def test_deep_headers(base_url):
         is_vuln_php = False
         if maj < 8 or (maj == 8 and min_v <= 1):
             is_vuln_php = True
-        elif maj == 8 and min_v == 2 and pat_v < 35:
+        elif maj == 8 and min_v == 2 and pat_v < 36:
             is_vuln_php = True
-        elif maj == 8 and min_v == 3 and pat_v < 36:
+        elif maj == 8 and min_v == 3 and pat_v < 37:
             is_vuln_php = True
-        elif maj == 8 and min_v == 4 and pat_v < 27:
+        elif maj == 8 and min_v == 4 and pat_v < 28:
             is_vuln_php = True
-        elif maj == 8 and min_v == 5 and pat_v < 12:
+        elif maj == 8 and min_v == 5 and pat_v < 13:
             is_vuln_php = True
         if is_vuln_php:
             findings.append({
                 "test": "Derin Başlık", "severity": "KRİTİK",
-                "title": f"Yamasız PHP Sürümü ({pver}) — CVE-2026-109618, CVE-2026-109619 & CVE-2026-115560 (php2shell RCE)",
-                "evidence": f"HTTP Başlığı: PHP/{pver} (Yamalı sürümler: 8.5.12, 8.4.27, 8.3.36, 8.2.35)",
-                "cwe": "CWE-416",
-                "fix": "Birincil Çözüm (https://www.php.net/archive/2026.php): PHP'yi resmi paket kaynaklarından yamalı sürüme (8.5.12, 8.4.27, 8.3.36, 8.2.35) yükseltin ve tüm PHP işçilerini (systemctl restart php*-fpm / apache2 / httpd) tam yeniden başlatın. CVE-2026-115560 (23 Ekim 2026) ve CVE-2026-109619 koruması için php.ini/FPM içinde session.upload_progress.enabled = Off (0) yapın, çalışma zamanında session.serialize_handler değiştirmeyin, PHP 8.5'te fatal_error_backtraces = Off ve post_max_size sınırlandırması uygulayın."
+                "title": f"Yamasız PHP Sürümü ({pver}) — 19 Kasım 2026 Güvenlik Sürümü Gerekli (php2shell RCE, FPM smuggling, Session RCE — 17 CVE)",
+                "evidence": f"HTTP Başlığı: PHP/{pver} (Yamalı sürümler: 8.5.13, 8.4.28, 8.3.37, 8.2.36 — 19 Kasım 2026)",
+                "cwe": "CWE-1104",
+                "fix": "Birincil Çözüm (https://www.php.net/archive/2026.php — 19 Kasım 2026): PHP'yi resmi paket kaynaklarından yamalı sürüme (8.5.13, 8.4.28, 8.3.37, 8.2.36) yükseltin ve tüm PHP işçilerini (systemctl restart php*-fpm / apache2 / httpd) tam yeniden başlatın. Bu sürüm 17 güvenlik açığını kapatır: php2shell (CVE-2026-109618/109619), CVE-2026-115560 (session serializer RCE), CVE-2026-129474/129182/129496/129481 (UAF RCE), CVE-2026-129289 (FPM request smuggling), CVE-2026-126714 (session dosya üzerine yazma RCE), CVE-2026-129291 (FPM epoll UAF yetki yükseltme), CVE-2026-128064/127960/128090 ve CVE-2026-129538/129292/129501/129506/15353/129438. Geçici önlemler: session.upload_progress.enabled = Off, fatal_error_backtraces = Off (8.5) ve post_max_size sınırlandırması."
             })
 
     # Resmi Node.js 21 Ekim 2026 Bülteni (https://nodejs.org/tr/blog/vulnerability/october-2026-security-releases) — Yamasız Node.js Sürümü Tespiti
