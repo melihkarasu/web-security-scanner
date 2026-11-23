@@ -25,7 +25,9 @@ CLI'sını gerçek bir subprocess olarak yönetir ve üretilen tüm artefaktlar�
 """
 
 import json
+import hashlib
 import os
+import redaction
 import re
 import shutil
 import signal
@@ -62,7 +64,106 @@ CAIDO_HTTPQL_GRAMMAR_PROMPT = (
     "  * Integer (port, len, code, roundtrip, row.id): eq, ne, gt, gte, lt, lte with a BARE number (e.g., resp.code.eq:200, NEVER resp.code.eq:\"200\").\n"
     "  * String (method, host, path, query, ext, raw): eq, ne, cont, ncont, like, nlike, regex, nregex with a DOUBLE-QUOTED string (e.g., req.method.eq:\"POST\", NEVER unquoted or single-quoted).\n"
     "  * Boolean (req.tls): eq, ne with bare true or false.\n"
+    "FINDING-FIRST & PATCH-REVIEW WORKFLOW (Strix b1dfe05 / cce6892 / a1ccf77):\n"
+    "- Record and finalize every confirmed vulnerability finding first before generating any remediation diff.\n"
+    "- Delegate remediation by concrete task context (file, CWE, reproduction proof) rather than hardcoded agent roles.\n"
+    "- Validate every generated remediation patch (no secret leakage, no dangerous sink regressions) before attaching it to the recorded finding.\n"
 )
+
+_PATCH_DANGEROUS_SINKS_RE = re.compile(
+    r"""(?i)(?:^\+.*(?:\beval\s*\(|\bshell\s*=\s*True\b|\.innerHTML\s*=|rejectUnauthorized\s*:\s*false|verify\s*=\s*False\b|dangerouslySetInnerHTML))""",
+    re.M,
+)
+
+
+def record_finding_first(finding: dict) -> dict:
+    """
+    Strix b1dfe05 uyarlaması: Bulgu nesnesini düzeltme (remediation) adımından ÖNCE kesinleştirir.
+    Değişmez bir finding_id ve başlangıç patch_review durumu atar.
+    """
+    rec = dict(finding or {})
+    if not rec.get("finding_id"):
+        seed = f"{rec.get('rule_id', '')}|{rec.get('title', '')}|{rec.get('file', rec.get('url', ''))}|{rec.get('line', '')}"
+        rec["finding_id"] = "FND-" + hashlib.sha256(seed.encode("utf-8", errors="ignore")).hexdigest()[:12]
+    rec["workflow_state"] = "recorded"
+    rec.setdefault("recorded_at", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    rec.setdefault("patch_review", {"status": "pending", "issues": [], "patch_diff": None})
+    return rec
+
+
+def build_patch_task_spec(recorded_finding: dict) -> dict:
+    """
+    Strix a1ccf77 uyarlaması: Yama görevlerini sabit ajan tipine göre değil,
+    doğrudan görev bağlamına (dosya, CWE, önem, kanıt) göre delege edilebilir task nesnesine dönüştürür.
+    """
+    rec = record_finding_first(recorded_finding)
+    return {
+        "task_kind": "remediation_patch",
+        "finding_id": rec["finding_id"],
+        "target_file": rec.get("file") or rec.get("url") or "",
+        "line": rec.get("line"),
+        "cwe": rec.get("cwe") or "CWE-UNKNOWN",
+        "severity": rec.get("severity") or "ORTA",
+        "objective": f"Remediate {rec.get('title', 'security finding')} without introducing new sinks or secrets.",
+        "evidence": str(rec.get("evidence") or rec.get("match") or "")[:300],
+        "require_review_before_attach": True,
+    }
+
+
+def validate_remediation_patch(recorded_finding: dict, patch_diff: str) -> dict:
+    """
+    Strix cce6892 uyarlaması: Teslim edilen yama diff'ini bulguya eklemeden önce deterministik
+    olarak doğrular (boş diff, sır sızıntısı ve yeni tehlikeli sink girişi kontrolü).
+    """
+    issues = []
+    diff_text = (patch_diff or "").strip()
+    if not diff_text:
+        return {"valid": False, "status": "rejected", "issues": ["Boş yama (patch_diff) teslim edildi."]}
+
+    if len(diff_text) < 10:
+        issues.append("Yama içeriği geçerli bir kod düzeltmesi için çok kısa.")
+
+    # Eklenen (+) satırlarda tehlikeli sink regresyonu kontrolü
+    if _PATCH_DANGEROUS_SINKS_RE.search(diff_text):
+        issues.append("Yama yeni bir tehlikeli sink ekliyor (eval/shell=True/innerHTML/TLS verify=False).")
+
+    # Sır sızıntısı kontrolü (redaction.redact_text farkı)
+    if redaction.redact_text(diff_text) != diff_text:
+        issues.append("Yama içinde maskelenmemiş gizli anahtar/token tespit edildi.")
+
+    target_file = (recorded_finding or {}).get("file") or ""
+    if target_file and ("--- " in diff_text or "+++ " in diff_text):
+        base = os.path.basename(target_file)
+        if base and base not in diff_text:
+            issues.append(f"Diff başlığı hedef dosya ({base}) ile eşleşmiyor.")
+
+    valid = len(issues) == 0
+    return {
+        "valid": valid,
+        "status": "approved" if valid else "rejected",
+        "issues": issues,
+        "reviewed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+
+
+def attach_reviewed_patch(recorded_finding: dict, patch_diff: str) -> dict:
+    """
+    Strix b1dfe05 / cce6892 uyarlaması: Önce bulguyu kesinleştirir, yamayı doğrular ve
+    yalnızca onaylanan yamayı bulguya ekler.
+    """
+    rec = record_finding_first(recorded_finding)
+    review = validate_remediation_patch(rec, patch_diff)
+    rec["patch_review"] = {
+        "status": review["status"],
+        "issues": review["issues"],
+        "reviewed_at": review["reviewed_at"],
+        "patch_diff": patch_diff.strip() if review["valid"] else None,
+    }
+    if review["valid"]:
+        rec["workflow_state"] = "patched_and_verified"
+    else:
+        rec["workflow_state"] = "patch_rejected"
+    return rec
 
 _HTTPQL_VALID_FIELDS = {
     "req.method": "str", "req.host": "str", "req.path": "str", "req.query": "str",

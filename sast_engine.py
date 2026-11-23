@@ -617,7 +617,7 @@ def sast_scan_directory(root_path, profile="standard", scope_mode="full", diff_b
         dirnames[:] = [d for d in dirnames if d not in SAST_SKIP_DIRS]
         for fn in filenames:
             fn_low = fn.lower()
-            if fn_low.endswith(".min.js") or fn_low in ("package-lock.json", "pnpm-lock.yaml"):
+            if fn_low.endswith(".min.js") or fn_low in ("package-lock.json", "pnpm-lock.yaml", "skill.md"):
                 rel_min = os.path.relpath(os.path.join(dirpath, fn), root_path)
                 if rel_min not in js_target_files:
                     js_target_files.append(rel_min)

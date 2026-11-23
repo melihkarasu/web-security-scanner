@@ -653,6 +653,98 @@ NPM_SCA_PACKAGE_RULES = {
             "enjeksiyonu yoluyla XSS zafiyeti."
         ),
     },
+    # --- 23 Kasım 2026 Upstream Güvenlik Radarı NPM CVE Bültenleri ---
+    "ep_etherpad-lite": {
+        "rule_id": "SCA-ADV-015",
+        "below": "3.3.3",
+        "patched": "3.3.3",
+        "severity": "KRİTİK",
+        "cwe": "CWE-22",
+        "cvss": 9.8,
+        "cves": ["CVE-2026-114516", "GHSA-mc8w-wjhw-45x5"],
+        "summary": (
+            "ep_etherpad-lite < 3.3.3 sürümlerinde kimlik doğrulama öncesi (pre-auth) keyfi dosya okuma "
+            "(Arbitrary File Read) zafiyeti."
+        ),
+    },
+    "@budibase/server": {
+        "rule_id": "SCA-ADV-016",
+        "below": "999.0.0",
+        "patched": "Yama bekleniyor (vendor advisory)",
+        "severity": "YÜKSEK",
+        "cwe": "CWE-306",
+        "cvss": 8.8,
+        "cves": ["CVE-2026-122247", "GHSA-25qc-m4pw-2w8r", "CVE-2026-122244", "GHSA-r2q3-7m4h-63qg"],
+        "summary": (
+            "@budibase/server paketinde tenant/kurulum akışı üzerinden kimlik doğrulamasız global-admin ve "
+            "veritabanı oluşturma (CVE-2026-122247) ile yetki sınırlarını aşan kalıcı XSS (CVE-2026-122244) zafiyetleri."
+        ),
+    },
+    "@appium/storage-plugin": {
+        "rule_id": "SCA-ADV-017",
+        "below": "1.1.6",
+        "patched": "1.1.6",
+        "severity": "YÜKSEK",
+        "cwe": "CWE-22",
+        "cvss": 8.6,
+        "cves": ["CVE-2026-58192", "GHSA-jwgx-mp9m-jwcr"],
+        "summary": (
+            "@appium/storage-plugin < 1.1.6 sürümlerinde kimlik doğrulamasız keyfi dosya ve dizin silme "
+            "(Arbitrary File/Directory Deletion) zafiyeti."
+        ),
+    },
+    "codewhale-tui": {
+        "rule_id": "SCA-ADV-018",
+        "below": "0.9.0",
+        "patched": "0.9.0",
+        "severity": "YÜKSEK",
+        "cwe": "CWE-78",
+        "cvss": 8.4,
+        "cves": ["CVE-2026-83816", "GHSA-3mgh-93r5-r7jf"],
+        "summary": (
+            "codewhale-tui < 0.9.0 sürümlerinde AI kodlama aracı exec_shell parallel-readonly sınıflandırıcısının "
+            "tehlikeli kabuk komutlarını otomatik onaylaması (RCE) zafiyeti."
+        ),
+    },
+    "aedes": {
+        "rule_id": "SCA-ADV-019",
+        "below": "1.1.1",
+        "patched": "1.1.1",
+        "severity": "YÜKSEK",
+        "cwe": "CWE-400",
+        "cvss": 7.5,
+        "cves": ["CVE-2026-63341", "GHSA-xxqp-5qx8-gj5q"],
+        "summary": (
+            "aedes < 1.1.1 sürümlerinde yakalanmayan istisna (Uncaught Exception) ve kontrolsüz kaynak tüketimi "
+            "(DoS) zafiyeti."
+        ),
+    },
+    "storyblok-backup": {
+        "rule_id": "SCA-ADV-020",
+        "below": "0.7.1",
+        "patched": "0.7.1",
+        "severity": "ORTA",
+        "cwe": "CWE-22",
+        "cvss": 6.5,
+        "cves": ["CVE-2026-115565", "GHSA-vcx7-pfrh-mcfg"],
+        "summary": (
+            "storyblok-backup < 0.7.1 sürümlerinde temizlenmemiş Storyblok bileşen adı üzerinden kalıcı dizin "
+            "geçişi (Stored Path Traversal) zafiyeti."
+        ),
+    },
+    "js-toml": {
+        "rule_id": "SCA-ADV-021",
+        "below": "1.1.3",
+        "patched": "1.1.3",
+        "severity": "ORTA",
+        "cwe": "CWE-674",
+        "cvss": 5.3,
+        "cves": ["CVE-2026-63386", "GHSA-3g82-77xr-68x5"],
+        "summary": (
+            "js-toml < 1.1.3 sürümlerinde load() fonksiyonunda kontrolsüz özyineleme (Uncontrolled Recursion / "
+            "Stack Exhaustion DoS) zafiyeti."
+        ),
+    },
 }
 
 UNBOUNDED_PINNING_CALL_RE = re.compile(
@@ -869,4 +961,177 @@ def scan_npm_sca_advisories_in_file(rel_path, content):
                     "verified": True,
                 })
 
+    # 6) AI Ajan Kabuk Otomatik Onay / Parallel-Readonly Sınıflandırıcı Güvenliği (CVE-2026-83816)
+    if low_path.endswith((".js", ".ts", ".mjs", ".cjs", ".jsx", ".tsx", ".py")):
+        if re.search(r"""\b(?:parallel[_-]?readonly|isReadOnlyCommand|autoApprove(?:Shell|Command)?|exec_shell)\b""", content, re.I) and re.search(
+            r"""\b(?:exec|execSync|spawn|exec_shell|subprocess)\b""", content, re.I
+        ):
+            if not re.search(r"""(?:\b(?:reject(?:Shell)?(?:Operators|Metachars)|hasShellOperators|isCommandInjection|checkMetacharacters|validateShellCommand|sanitizeShell|SHELL_METACHARS|shellOperators)\b|["'][;&|`$><]|\.includes\s*\(\s*["'][;&|`$]|\bshlex\.quote\b)""", content, re.I):
+                lines = content.splitlines()
+                line_no = next(
+                    (i for i, l in enumerate(lines, 1) if re.search(r"""parallel[_-]?readonly|isReadOnlyCommand|autoApprove|exec_shell""", l, re.I)),
+                    1,
+                )
+                findings.append({
+                    "rule_id": "SCA-ADV-023",
+                    "category": "AI Ajan Kabuk Güvenliği (CVE-2026-83816)",
+                    "severity": "YÜKSEK",
+                    "cwe": "CWE-78",
+                    "cvss": 8.4,
+                    "title": "AI Ajan Readonly/Otomatik Onay Kabuk Sınıflandırıcısında Operatör Koruması Eksik (CVE-2026-83816)",
+                    "file": rel_path,
+                    "line": line_no,
+                    "match": lines[line_no - 1].strip()[:120] if lines else "exec_shell auto-approval",
+                    "description": (
+                        "AI ajanında salt-okunur (readonly/parallel-readonly) veya otomatik onaylı kabuk komut sınıflandırıcısı "
+                        "tespit edildi; ancak kabuk zincirleme/yönlendirme operatörlerini (&&, ||, ;, |, $(), >) reddeden koruma bulunamadı "
+                        "(codewhale-tui CVE-2026-83816 vektörü)."
+                    ),
+                    "fix": "Otomatik onay öncesi komutları shell=False ile dizi (argv) olarak ayrıştırın, tüm kabuk metakarakterlerini (&&, ||, ;, |, `, $(), >, <) reddedin ve codewhale-tui >= 0.9.0 kullanın.",
+                    "analyzer": "npm_sca_advisory",
+                    "verified": True,
+                })
+
+        # 7) CMS Bileşen Adı ile Doğrudan Dosya Yolu Birleştirme — Stored Path Traversal (CVE-2026-115565)
+        if re.search(r"\b(?:storyblok|component|block\.component)\b", content, re.I) and re.search(
+            r"(?:path\.join|path\.resolve|fs\.(?:writeFile|writeFileSync|promises\.writeFile))\s*\([^;)]*component", content, re.I
+        ):
+            if not re.search(r"\b(?:path\.basename|sanitizeFilename)\b|startsWith\s*\(\s*path\.resolve", content):
+                lines = content.splitlines()
+                line_no = next(
+                    (i for i, l in enumerate(lines, 1) if re.search(r"path\.join|writeFile", l)),
+                    1,
+                )
+                findings.append({
+                    "rule_id": "SCA-ADV-024",
+                    "category": "CMS & Dosya Yolu Güvenliği (CVE-2026-115565)",
+                    "severity": "ORTA",
+                    "cwe": "CWE-22",
+                    "cvss": 6.5,
+                    "title": "Harici CMS/Storyblok Bileşen Adı ile Doğrudan Dosya Yolu Oluşturma (CVE-2026-115565)",
+                    "file": rel_path,
+                    "line": line_no,
+                    "match": lines[line_no - 1].strip()[:120] if lines else "component path.join",
+                    "description": (
+                        "Harici CMS/Storyblok bileşen adı path.basename() veya kanonik kök dizin doğrulaması olmadan "
+                        "dosya yoluna ekleniyor; kötü amaçlı bileşen adları kalıcı dizin geçişine (Stored Path Traversal) yol açabilir."
+                    ),
+                    "fix": "Dosya adı olarak kullanılan harici bileşen adlarını [a-zA-Z0-9_-] beyaz listesiyle doğrulayın, path.basename() uygulayın ve çözümlenen yolun hedef dizin içinde kaldığını doğrulayın (storyblok-backup >= 0.7.1).",
+                    "analyzer": "npm_sca_advisory",
+                    "verified": True,
+                })
+
+        # 8) js-toml Kontrolsüz Özyineleme (CVE-2026-63386) & aedes Global Error Dinleyici Eksikliği (CVE-2026-63341)
+        if re.search(r"""from\s+["']js-toml["']|require\s*\(\s*["']js-toml["']\s*\)""", content) and re.search(r"""\bload\s*\(""", content):
+            if not re.search(r"""maxDepth|MAX_TOML|byteLength|length\s*[><=]""", content):
+                lines = content.splitlines()
+                line_no = next((i for i, l in enumerate(lines, 1) if "load(" in l or "js-toml" in l), 1)
+                findings.append({
+                    "rule_id": "SCA-ADV-025",
+                    "category": "Ayrıştırıcı & Broker DoS Güvenliği (CVE-2026-63386)",
+                    "severity": "ORTA",
+                    "cwe": "CWE-674",
+                    "cvss": 5.3,
+                    "title": "js-toml load() Çağrısında Boyut/Derinlik Sınırı Eksikliği (CVE-2026-63386)",
+                    "file": rel_path,
+                    "line": line_no,
+                    "match": lines[line_no - 1].strip()[:120] if lines else "js-toml load()",
+                    "description": (
+                        "js-toml load() çağrısı öncesi girdi boyutu veya iç içe geçme derinliği sınırlandırılmamış. "
+                        "js-toml < 1.1.3 sürümlerinde özel TOML girdileri yığın taşmasına (Stack Exhaustion DoS) yol açabilir."
+                    ),
+                    "fix": "js-toml >= 1.1.3 sürümüne güncelleyin ve ayrıştırma öncesi girdi uzunluğu/derinlik sınırı uygulayın.",
+                    "analyzer": "npm_sca_advisory",
+                    "verified": True,
+                })
+
+        if re.search(r"""from\s+["']aedes["']|require\s*\(\s*["']aedes["']\s*\)""", content):
+            if not re.search(r"""\.on\s*\(\s*["'](?:error|clientError)["']""", content):
+                lines = content.splitlines()
+                line_no = next((i for i, l in enumerate(lines, 1) if "aedes" in l), 1)
+                findings.append({
+                    "rule_id": "SCA-ADV-025",
+                    "category": "Ayrıştırıcı & Broker DoS Güvenliği (CVE-2026-63341)",
+                    "severity": "YÜKSEK",
+                    "cwe": "CWE-400",
+                    "cvss": 7.5,
+                    "title": "Aedes MQTT Broker Global error/clientError Dinleyicisi Eksik (CVE-2026-63341)",
+                    "file": rel_path,
+                    "line": line_no,
+                    "match": lines[line_no - 1].strip()[:120] if lines else "aedes",
+                    "description": (
+                        "aedes MQTT broker örneğinde 'error'/'clientError' olay dinleyicisi tespit edilmedi. "
+                        "aedes < 1.1.1 sürümlerinde yakalanmayan istisnalar ve kontrolsüz kaynak tüketimi sunucuyu çökertebilir."
+                    ),
+                    "fix": "aedes >= 1.1.1 sürümüne yükseltin, broker.on('clientError', ...) ile global hata dinleyicisi ve bağlantı kotası ekleyin.",
+                    "analyzer": "npm_sca_advisory",
+                    "verified": True,
+                })
+
+    # 9) Agent Skill YAML Frontmatter Doğrulaması (SnailSploit/Claude-Red PR #67)
+    if base_name == "skill.md":
+        fm_finding = validate_skill_frontmatter(rel_path, content)
+        if fm_finding:
+            findings.append(fm_finding)
+
     return findings
+
+
+def validate_skill_frontmatter(rel_path, content):
+    """SKILL.md dosyalarında ajan yükleyicileri için zorunlu YAML frontmatter (name, description) varlığını doğrular."""
+    text = (content or "").lstrip("\ufeff")
+    if not text.startswith("---\n") and not text.startswith("---\r\n"):
+        return {
+            "rule_id": "SKILL-FM-001",
+            "category": "AI Ajan Skill Bütünlüğü (Claude-Red PR #67)",
+            "severity": "DÜŞÜK",
+            "cwe": "CWE-1059",
+            "cvss": 3.1,
+            "title": "SKILL.md Dosyasında YAML Frontmatter Eksik (Claude-Red PR #67)",
+            "file": rel_path,
+            "line": 1,
+            "match": text.splitlines()[0][:120] if text.splitlines() else "(boş dosya)",
+            "description": (
+                "SKILL.md dosyası geçerli bir YAML frontmatter bloğu (--- ... ---) ile başlamıyor. "
+                "Eksik frontmatter üst verileri otonom ajan skill yükleyicilerinin dosyayı atlamasına neden olur."
+            ),
+            "fix": "Dosyanın başına zorunlu 'name' ve 'description' alanlarını içeren geçerli bir YAML frontmatter bloğu ekleyin.",
+            "analyzer": "skill_integrity",
+            "verified": True,
+        }
+    end_idx = text.find("\n---", 3)
+    if end_idx == -1:
+        return {
+            "rule_id": "SKILL-FM-001",
+            "category": "AI Ajan Skill Bütünlüğü (Claude-Red PR #67)",
+            "severity": "DÜŞÜK",
+            "cwe": "CWE-1059",
+            "cvss": 3.1,
+            "title": "SKILL.md YAML Frontmatter Bloğu Kapatılmamış (Claude-Red PR #67)",
+            "file": rel_path,
+            "line": 1,
+            "match": "---",
+            "description": "SKILL.md başındaki YAML frontmatter bloğunun kapanış '---' ayırıcısı eksik.",
+            "fix": "YAML frontmatter bloğunu '---' satırıyla kapatın ve 'name' ile 'description' alanlarını ekleyin.",
+            "analyzer": "skill_integrity",
+            "verified": True,
+        }
+    header = text[3:end_idx]
+    missing = [k for k in ("name", "description") if not re.search(rf"(?m)^\s*{k}\s*:\s*\S+", header)]
+    if missing:
+        return {
+            "rule_id": "SKILL-FM-001",
+            "category": "AI Ajan Skill Bütünlüğü (Claude-Red PR #67)",
+            "severity": "DÜŞÜK",
+            "cwe": "CWE-1059",
+            "cvss": 3.1,
+            "title": f"SKILL.md YAML Frontmatter Zorunlu Alan Eksik ({', '.join(missing)})",
+            "file": rel_path,
+            "line": 1,
+            "match": f"missing: {', '.join(missing)}",
+            "description": f"SKILL.md frontmatter bloğunda şu zorunlu alan(lar) eksik: {', '.join(missing)}.",
+            "fix": f"YAML frontmatter içine eksik {', '.join(missing)} alan(lar)ını ekleyin.",
+            "analyzer": "skill_integrity",
+            "verified": True,
+        }
+    return None

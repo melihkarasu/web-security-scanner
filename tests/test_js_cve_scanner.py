@@ -126,5 +126,91 @@ class JsCveScannerTests(unittest.TestCase):
         self.assertFalse(strix_engine.validate_caido_httpql('resp.code.eq:"200" && NOT req.url.cont:/admin')["valid"])
 
 
+    def test_nov23_2026_radar_advisories_and_strix_workflow(self):
+        import json, strix_engine, active_scan_engine
+        # 1. Test NPM advisories in package.json
+        pkg_json = json.dumps({
+            "dependencies": {
+                "ep_etherpad-lite": "3.3.2",
+                "@budibase/server": "2.10.0",
+                "@appium/storage-plugin": "1.1.5",
+                "codewhale-tui": "0.8.9",
+                "aedes": "1.1.0",
+                "storyblok-backup": "0.7.0",
+                "js-toml": "1.1.2",
+            }
+        })
+        findings = js_cve_scanner.scan_file_for_js_cves("package.json", pkg_json, allow_network=False)
+        rule_ids = {f["rule_id"] for f in findings}
+        for rid in ("SCA-ADV-015", "SCA-ADV-016", "SCA-ADV-017", "SCA-ADV-018", "SCA-ADV-019", "SCA-ADV-020", "SCA-ADV-021"):
+            self.assertIn(rid, rule_ids)
+
+        # 2. Test CodeWhale auto-approval shell rule (SCA-ADV-023)
+        code_whale_bad = 'export const exec_shell = (cmd) => { if (isReadOnlyCommand(cmd)) return exec(cmd); }'
+        f_whale = js_cve_scanner.scan_file_for_js_cves("src/agent.ts", code_whale_bad, allow_network=False)
+        self.assertTrue(any(f["rule_id"] == "SCA-ADV-023" for f in f_whale))
+
+        # 3. Test Storyblok component path traversal (SCA-ADV-024)
+        storyblok_bad = 'export function backup(component) { const p = path.join("/backup", component.name); fs.writeFileSync(p, data); }'
+        f_story = js_cve_scanner.scan_file_for_js_cves("src/backup.js", storyblok_bad, allow_network=False)
+        self.assertTrue(any(f["rule_id"] == "SCA-ADV-024" for f in f_story))
+
+        # 4. Test js-toml / aedes DoS checks
+        toml_bad = 'import { load } from "js-toml"; export const parse = (str) => load(str);'
+        f_toml = js_cve_scanner.scan_file_for_js_cves("src/config.ts", toml_bad, allow_network=False)
+        self.assertTrue(any(f["rule_id"] == "SCA-ADV-025" and "js-toml" in f["title"] for f in f_toml))
+
+        aedes_bad = 'import aedes from "aedes"; const broker = aedes();'
+        f_aedes = js_cve_scanner.scan_file_for_js_cves("src/mqtt.ts", aedes_bad, allow_network=False)
+        self.assertTrue(any(f["rule_id"] == "SCA-ADV-025" and "Aedes" in f["title"] for f in f_aedes))
+
+        # 5. Test SKILL.md YAML frontmatter validation (Claude-Red PR #67)
+        skill_bad = "# My Skill\nNo frontmatter here."
+        f_sk_bad = js_cve_scanner.scan_file_for_js_cves("skills/audit/SKILL.md", skill_bad, allow_network=False)
+        self.assertTrue(any(f["rule_id"] == "SKILL-FM-001" for f in f_sk_bad))
+
+        skill_good = "---\nname: audit-skill\ndescription: Sample audit skill\n---\n# My Skill"
+        f_sk_good = js_cve_scanner.scan_file_for_js_cves("skills/audit/SKILL.md", skill_good, allow_network=False)
+        self.assertFalse(any(f["rule_id"] == "SKILL-FM-001" for f in f_sk_good))
+
+        # 6. Test Strix Finding-First & Patch-Review workflow (Strix b1dfe05 / cce6892 / a1ccf77)
+        sample_fnd = {"title": "XSS in profile", "cwe": "CWE-79", "severity": "YÜKSEK", "file": "src/profile.js", "line": 42}
+        rec = strix_engine.record_finding_first(sample_fnd)
+        self.assertTrue(rec["finding_id"].startswith("FND-"))
+        self.assertEqual(rec["workflow_state"], "recorded")
+        self.assertEqual(rec["patch_review"]["status"], "pending")
+
+        task = strix_engine.build_patch_task_spec(rec)
+        self.assertEqual(task["task_kind"], "remediation_patch")
+        self.assertEqual(task["finding_id"], rec["finding_id"])
+
+        # Review with bad patch (introducing eval sink)
+        bad_patch = "--- a/src/profile.js\n+++ b/src/profile.js\n@@ -1 +1 @@\n+eval(untrusted);"
+        attached_bad = strix_engine.attach_reviewed_patch(rec, bad_patch)
+        self.assertEqual(attached_bad["workflow_state"], "patch_rejected")
+        self.assertEqual(attached_bad["patch_review"]["status"], "rejected")
+
+        # Review with clean patch
+        good_patch = "--- a/src/profile.js\n+++ b/src/profile.js\n@@ -1 +1 @@\n+el.textContent = sanitize(val);"
+        attached_good = strix_engine.attach_reviewed_patch(rec, good_patch)
+        self.assertEqual(attached_good["workflow_state"], "patched_and_verified")
+        self.assertEqual(attached_good["patch_review"]["status"], "approved")
+        self.assertIsNotNone(attached_good["patch_review"]["patch_diff"])
+
+        # 7. Test DAST pre-auth & bootstrap endpoint probes
+        class MockClient:
+            def __init__(self, routes):
+                self.routes = routes
+            def get(self, url):
+                for path, data in self.routes.items():
+                    if path in url:
+                        return data
+                return {"status": 404, "body": "not found"}
+
+        mock_budibase = MockClient({"/api/system/status": {"status": 200, "body": '{"initialized": false, "owner": false}'}})
+        dast_fnd = active_scan_engine.test_bootstrap_and_preauth_endpoints(mock_budibase, "http://localhost:3000")
+        self.assertTrue(any("CVE-2026-122247" in f["title"] for f in dast_fnd))
+
+
 if __name__ == "__main__":
     unittest.main()

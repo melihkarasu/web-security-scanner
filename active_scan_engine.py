@@ -1068,6 +1068,9 @@ def test_hpp_and_cache_poisoning(client, base_url):
     # 4. SvelteKit URIError & Proxy Crash Kontrolleri (Güvenli Mod / Non-Destructive - CVE-2026-128117 & CVE-2026-128123)
     findings.extend(test_sveltekit_urierror_probe(client, base_url))
 
+    # 5. Bootstrap & Pre-Auth Uç Nokta Kontrolleri (CVE-2026-122247 Budibase, CVE-2026-114516 Etherpad, CVE-2026-58192 Appium)
+    findings.extend(test_bootstrap_and_preauth_endpoints(client, base_url))
+
     return findings
 
 
@@ -1146,6 +1149,79 @@ def test_sveltekit_urierror_probe(client, base_url):
             "cwe": "CWE-248",
             "fix": "@sveltejs/kit >= 3.1.1 ve @sveltejs/adapter-node >= 5.5.8 sürümlerine güncelleyin; özel reroute kancalarında decodeURIComponent çağrılarını try/catch içine alın.",
         })
+    return findings
+
+
+def test_bootstrap_and_preauth_endpoints(client, base_url):
+    """
+    23 Kasım 2026 Upstream Radarı DAST Kontrolleri (salt-okunur güvenli GET parmak izi):
+    - Budibase kimlik doğrulamasız global-admin/tenant kurulum (bootstrap) yüzeyi (CVE-2026-122247)
+    - Etherpad Lite pre-auth dosya okuma eklenti yüzeyi (CVE-2026-114516)
+    - Appium storage-plugin kimlik doğrulamasız depolama listeleme yüzeyi (CVE-2026-58192)
+    Not: Hiçbir zaman yıkıcı DELETE veya hesap oluşturma (POST) isteği göndermez; yalnızca salt-okunur GET yapar.
+    """
+    findings = []
+    parsed = urllib.parse.urlparse(base_url)
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+
+    # 1) Low-code / Budibase açık admin/tenant kurulum durumu kontrolü (CVE-2026-122247)
+    for ep in ("/api/system/status", "/api/global/users/init"):
+        probe = f"{origin}{ep}"
+        resp = client.get(probe)
+        status = resp.get("status") or 0
+        body = (resp.get("body") or "")[:4000]
+        low_body = body.lower()
+        if status == 200 and (
+            ('"owner"' in low_body and '"initialized":false' in low_body.replace(" ", ""))
+            or ("budibase" in low_body and any(k in low_body for k in ("selfhost", "tenant", "setup", "init")))
+        ):
+            findings.append({
+                "test": "Bootstrap & Pre-Auth Endpoint Check",
+                "severity": "KRİTİK",
+                "title": "Kimlik Doğrulamasız Admin / Tenant Kurulum (Bootstrap) Yüzeyi Açık (CVE-2026-122247)",
+                "url": probe,
+                "param": ep,
+                "payload": ep,
+                "evidence": f"Salt-okunur GET {ep} isteği HTTP 200 ile açık kurulum/tenant durumu döndürdü: {body[:160]}",
+                "cwe": "CWE-306",
+                "fix": "Kurulum/tenant bootstrap uç noktalarını üretimde tamamen kapatın veya tek kullanımlık bootstrap belirteci + IP kısıtlaması arkasına alın (@budibase/server güvenlik bültenini takip edin).",
+            })
+            break
+
+    # 2) Etherpad Lite eklenti parmak izi (CVE-2026-114516)
+    ep_probe = f"{origin}/static/plugins/ep_etherpad-lite/static/js/pad.js"
+    ep_resp = client.get(ep_probe)
+    if (ep_resp.get("status") or 0) == 200 and len(ep_resp.get("body") or "") > 40:
+        findings.append({
+            "test": "Bootstrap & Pre-Auth Endpoint Check",
+            "severity": "YÜKSEK",
+            "title": "Etherpad Lite (ep_etherpad-lite) Yüzeyi Tespit Edildi — Sürüm Doğrulaması Gerekli (CVE-2026-114516)",
+            "url": ep_probe,
+            "param": "ep_etherpad-lite",
+            "payload": "/static/plugins/ep_etherpad-lite/static/js/pad.js",
+            "evidence": "Etherpad Lite statik eklenti yolu HTTP 200 döndürdü; ep_etherpad-lite < 3.3.3 sürümleri pre-auth keyfi dosya okuma (CVE-2026-114516) içerir.",
+            "cwe": "CWE-22",
+            "fix": "ep_etherpad-lite paketini >= 3.3.3 sürümüne güncelleyin ve statik dosya sunucularında katı yol doğrulaması uygulayın.",
+        })
+
+    # 3) Appium Storage Plugin kimlik doğrulamasız depolama uç noktası (CVE-2026-58192)
+    st_probe = f"{origin}/storage/list"
+    st_resp = client.get(st_probe)
+    st_body = (st_resp.get("body") or "")[:2000]
+    if (st_resp.get("status") or 0) == 200 and ("[" in st_body or "files" in st_body.lower() or "storage" in st_body.lower()):
+        if "appium" in st_body.lower() or "storage" in (st_resp.get("headers") or {}).get("x-powered-by", "").lower() or st_body.strip().startswith("["):
+            findings.append({
+                "test": "Bootstrap & Pre-Auth Endpoint Check",
+                "severity": "YÜKSEK",
+                "title": "Kimlik Doğrulamasız Depolama Listeleme Yüzeyi — @appium/storage-plugin Riski (CVE-2026-58192)",
+                "url": st_probe,
+                "param": "/storage/list",
+                "payload": "/storage/list",
+                "evidence": f"GET /storage/list kimlik doğrulaması olmadan HTTP 200 döndürdü: {st_body[:140]}",
+                "cwe": "CWE-22",
+                "fix": "@appium/storage-plugin >= 1.1.6 sürümüne güncelleyin ve tüm dosya depolama/silme uç noktalarını güçlü kimlik doğrulaması ile koruyun.",
+            })
+
     return findings
 
 
