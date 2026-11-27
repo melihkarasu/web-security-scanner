@@ -114,21 +114,49 @@ _SENSITIVE_HEADER_NAMES = frozenset((
 _SENSITIVE_KEY_RX = re.compile(r"(?i)^" + _SENSITIVE_KEY + r"$")
 
 
-def redact_text(text):
-    """Metindeki sırları maskeler. str olmayan ya da boş değerler aynen döner."""
+def redact_text(text, include_pii=False):
+    """Metindeki sırları (ve isteğe bağlı PII verilerini) maskeler."""
     if not isinstance(text, str) or not text:
         return text
     for rx, repl in _RULES:
         text = rx.sub(repl, text)
+    if include_pii:
+        text = redact_pii(text)
     return text
 
 
-def redact_obj(obj, _depth=0):
+_PII_RULES = [
+    # E-posta adresleri
+    (re.compile(r"\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}\b"), "[REDACTED_EMAIL]"),
+    # Uluslararası / TR telefon numaraları (+90 5xx..., +1-xxx-xxx-xxxx vb.)
+    (re.compile(r"(?<!\w)(?:\+\d{1,3}[\s.-]?)?(?:\(?\d{3}\)?[\s.-])\d{3}[\s.-]?\d{2}[\s.-]?\d{2}(?!\w)"), "[REDACTED_PHONE]"),
+    # ABD SSN (xxx-xx-xxxx)
+    (re.compile(r"\b\d{3}-\d{2}-\d{4}\b"), "[REDACTED_SSN]"),
+    # Kredi kartı biçimi (4x4 blok veya 16 haneli Visa/MC/Amex)
+    (re.compile(r"\b(?:4\d{3}|5[1-5]\d{2}|3[47]\d{2}|6011)[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{3,4}\b"), "[REDACTED_CARD]"),
+    # TR T.C. Kimlik Numarası bağlamlı desen (11 hane, 0 ile başlamaz)
+    (re.compile(r"(?i)\b(t\.?c\.?\s*(?:kimlik|no|kn)?|tckn|national[_-]?id|identity[_-]?no)([\"']?\s{0,4}[:=]\s{0,4}[\"']?)([1-9]\d{10})\b"),
+     r"\1\2[REDACTED_NATIONAL_ID]"),
+    # IBAN (TR ve AB formatı)
+    (re.compile(r"\b(?:TR|DE|GB|FR|NL|ES|IT)\d{2}(?:\s?[0-9A-Z]{4}){3,7}\b"), "[REDACTED_IBAN]"),
+]
+
+
+def redact_pii(text):
+    """Kanıt hijyeni için e-posta, telefon, kart, IBAN ve kimlik numaralarını maskeler."""
+    if not isinstance(text, str) or not text:
+        return text
+    for rx, repl in _PII_RULES:
+        text = rx.sub(repl, text)
+    return text
+
+
+def redact_obj(obj, _depth=0, include_pii=False):
     """dict/list/str yapılarını özyinelemeli maskeler; orijinal nesneyi DEĞİŞTİRMEZ."""
     if _depth > 50:
         return obj
     if isinstance(obj, str):
-        return redact_text(obj)
+        return redact_text(obj, include_pii=include_pii)
     if isinstance(obj, dict):
         out = {}
         for key, val in obj.items():
@@ -138,10 +166,15 @@ def redact_obj(obj, _depth=0):
             elif isinstance(val, str) and val and (lowered in _SENSITIVE_HEADER_NAMES or _SENSITIVE_KEY_RX.match(str(key))):
                 out[key] = MASK
             else:
-                out[key] = redact_obj(val, _depth + 1)
+                out[key] = redact_obj(val, _depth + 1, include_pii=include_pii)
         return out
     if isinstance(obj, list):
-        return [redact_obj(x, _depth + 1) for x in obj]
+        return [redact_obj(x, _depth + 1, include_pii=include_pii) for x in obj]
     if isinstance(obj, tuple):
-        return tuple(redact_obj(x, _depth + 1) for x in obj)
+        return tuple(redact_obj(x, _depth + 1, include_pii=include_pii) for x in obj)
     return obj
+
+
+def sanitize_evidence(obj):
+    """Rapor/kanıt ihracı öncesi hem sırları hem PII verilerini tek adımda temizler."""
+    return redact_obj(obj, include_pii=True)

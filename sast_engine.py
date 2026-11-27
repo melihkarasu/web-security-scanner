@@ -33,7 +33,8 @@ SAST_SKIP_FILES = {
 SAST_CODE_EXTS = {
     ".js", ".ts", ".jsx", ".tsx", ".html", ".htm", ".vue", ".ejs", ".twig", ".hbs", ".svelte", ".astro", ".mjs", ".cjs",
     ".py", ".php", ".java", ".go", ".rb", ".rs", ".cs", ".sh",
-    ".env", ".yml", ".yaml", ".tf", ".json", ".ini", ".conf", ".htaccess"
+    ".env", ".yml", ".yaml", ".tf", ".tfvars", ".hcl", ".json", ".ini", ".conf", ".htaccess",
+    ".properties", ".xml", ".config", ".proto"
 }
 SAST_DOCKERFILE_NAMES = {
     "dockerfile", "dockerfile.dev", "dockerfile.prod", "dockerfile.local",

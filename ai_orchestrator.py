@@ -759,3 +759,156 @@ class AIOrchestrator:
             "coverage_matrix": build_coverage_matrix(initial_data, executed),
             "telemetry": self._telemetry_summary(),
         }
+
+
+# ------------------------------------------------------------------
+# 7-Soru Triage & False-Positive Doğrulama Kapısı + Savunma Korelasyonu
+# ------------------------------------------------------------------
+
+def evaluate_triage_gate(finding: Dict[str, Any], scope_policy=None, seen_fingerprints=None) -> Dict[str, Any]:
+    """Her bulguyu 7 deterministik kalite/doğrulama kapısından geçirir."""
+    f = finding or {}
+    title = str(f.get("title") or "").strip()
+    sev = str(f.get("severity") or "ORTA").upper()
+    url = str(f.get("url") or f.get("target") or "").strip()
+    evidence = str(f.get("evidence") or f.get("snippet") or f.get("code") or "").strip()
+    status = str(f.get("status") or f.get("verification_status") or "").lower()
+    fp = str(f.get("fp") or f.get("fingerprint") or f"{f.get('rule_id','')}:{f.get('file','')}:{f.get('line','')}:{title}")
+
+    # Q1: Kapsam içi mi?
+    in_scope = True
+    scope_reason = "yerel/kapsam içi"
+    if scope_policy is not None and url:
+        in_scope, scope_reason = scope_policy.is_allowed(url, method=str(f.get("method") or "GET"))
+
+    # Q2: Gerçek güvenlik etkisi taşıyor mu?
+    has_security_impact = sev in ("KRİTİK", "CRITICAL", "YÜKSEK", "HIGH", "ORTA", "MEDIUM")
+
+    # Q3: Tekrar üretilebilir kanıt / konum var mı?
+    has_repro_evidence = bool(evidence or (f.get("file") and f.get("line")) or url)
+
+    # Q4: Somut zafiyet / kontrol eksikliği doğrulandı mı (salt bilgi notu değil)?
+    not_info_only = sev not in ("BİLGİ", "INFO", "INFORMATIONAL")
+
+    # Q5: Yalnızca sürüm banner / teorik tahmin mi yoksa somut doğrulama mı?
+    banner_only = ("needs_validation" in status) or bool(f.get("banner_only")) or ("teorik" in title.lower())
+
+    # Q6: Başka bir bulguyla birleşip riski büyütüyor mu?
+    chain_candidate = any(k in (title + " " + str(f.get("category") or "")).lower()
+                          for k in ("redirect", "cors", "oauth", "jwt", "ssrf", "xss", "csrf", "cookie", "imds", "auth", "deserial", "sql", "sqli", "rce", "upload", "lfi", "idor"))
+
+    # Q7: Tekrar (duplicate) kayıt değil mi?
+    is_unique = True
+    if seen_fingerprints is not None:
+        if fp in seen_fingerprints:
+            is_unique = False
+        else:
+            seen_fingerprints.add(fp)
+
+    checks = {
+        "q1_in_scope": in_scope,
+        "q2_security_impact": has_security_impact,
+        "q3_reproducible_evidence": has_repro_evidence,
+        "q4_actionable_flaw": not_info_only,
+        "q5_beyond_banner_only": not banner_only,
+        "q6_chain_amplifiable": chain_candidate,
+        "q7_non_duplicate": is_unique,
+    }
+    passed = sum(1 for v in checks.values() if v)
+    if not in_scope:
+        verdict = "out_of_scope"
+    elif not is_unique:
+        verdict = "rejected_duplicate"
+    elif not has_repro_evidence or banner_only:
+        verdict = "needs_validation"
+    elif has_security_impact and not_info_only:
+        verdict = "confirmed"
+    else:
+        verdict = "hardening_note"
+
+    return {
+        "fingerprint": fp,
+        "verdict": verdict,
+        "score": f"{passed}/7",
+        "scope_note": scope_reason,
+        "checks": checks,
+    }
+
+
+_DEFENSIVE_CHAIN_RULES = [
+    (
+        "CHAIN-ATO-OAUTH",
+        "OAuth / Açık Yönlendirme Hesap Ele Geçirme Riski",
+        "KRİTİK",
+        ("redirect", "open redirect"),
+        ("oauth", "oidc", "redirect_uri"),
+        "OAuth redirect_uri doğrulamasını tam eşleşme (exact match) ile kilitleyin ve tüm yönlendirmeleri dahili izin listesine bağlayın.",
+    ),
+    (
+        "CHAIN-SESSION-CORS",
+        "CORS + Zayıf Oturum Çerezi Çapraz Köken Oturum Riski",
+        "KRİTİK",
+        ("cors", "access-control-allow-origin"),
+        ("cookie", "samesite", "httponly", "session"),
+        "CORS için kesin origin izin listesi kullanın ve oturum çerezlerinde HttpOnly, Secure ve SameSite=Lax/Strict zorunlu tutun.",
+    ),
+    (
+        "CHAIN-CLOUD-SSRF",
+        "SSRF + Bulut Metadata (IMDSv1) Kimlik Bilgisi Maruziyeti",
+        "KRİTİK",
+        ("ssrf", "remotePatterns", "url"),
+        ("imds", "metadata", "cloud", "iam"),
+        "Sunucu tarafı URL isteklerinde dahili IP/link-local adreslerini engelleyin ve bulut örneklerinde IMDSv2 (http_tokens=required) zorunlu kılın.",
+    ),
+    (
+        "CHAIN-DOM-CSP",
+        "XSS / Güvensiz DOM Sink + Eksik CSP Yüksek Etkili İstemci Riski",
+        "YÜKSEK",
+        ("xss", "innerhtml", "dangerouslysetinnerhtml", "blade", "postmessage"),
+        ("csp", "content-security-policy", "httponly"),
+        "DOM çıktılarında Sanitizer API / DOMPurify kullanın ve katı nonce tabanlı Content-Security-Policy başlığı ekleyin.",
+    ),
+    (
+        "CHAIN-AI-EXEC",
+        "Prompt Injection + Doğrudan Araç/Kabuk Yürütme Riski",
+        "KRİTİK",
+        ("prompt", "llm", "rag"),
+        ("command", "shell", "eval", "subprocess", "mcp"),
+        "LLM/RAG verilerini güvenilmeyen girdi olarak izole edin; araç çağrılarını katı şema doğrulaması ve izin listeli kabuksuz API'lerle sınırlayın.",
+    ),
+]
+
+
+def correlate_security_chains(findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Mevcut SAST/pasif tarama bulgularını bileşik risk zincirleri ve öncelikli yama önerileri olarak gruplar."""
+    chains = []
+    texts = [
+        (idx, f, " ".join(str(f.get(k) or "") for k in ("rule_id", "category", "title", "description", "cwe")).lower())
+        for idx, f in enumerate(findings or [])
+    ]
+    for chain_id, title, sev, group_a, group_b, remediation in _DEFENSIVE_CHAIN_RULES:
+        hits_a = [f for _, f, t in texts if any(kw in t for kw in group_a)]
+        hits_b = [f for _, f, t in texts if any(kw in t for kw in group_b)]
+        if hits_a and hits_b:
+            involved = []
+            seen = set()
+            for item in (hits_a[:3] + hits_b[:3]):
+                key = (item.get("rule_id"), item.get("title"), item.get("file"), item.get("line"))
+                if key not in seen:
+                    seen.add(key)
+                    involved.append({
+                        "rule_id": item.get("rule_id", ""),
+                        "title": item.get("title", ""),
+                        "severity": item.get("severity", ""),
+                        "file": item.get("file", item.get("url", "")),
+                    })
+            chains.append({
+                "chain_id": chain_id,
+                "title": title,
+                "compound_severity": sev,
+                "finding_count": len(involved),
+                "involved_findings": involved,
+                "remediation_priority": remediation,
+            })
+    return chains
+

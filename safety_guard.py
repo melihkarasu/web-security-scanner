@@ -147,3 +147,121 @@ def validate_probe_payload(payload, max_length=MAX_PAYLOAD_LENGTH):
             if int(m.group(1)) > MAX_BENCHMARK_ITERATIONS:
                 return False, "yüksek maliyetli BENCHMARK (hizmet aksatma riski)"
     return True, ""
+
+
+# ------------------------------------------------------------------
+# Fail-Closed Kapsam Politikası (scope.json / scope.md)
+# ------------------------------------------------------------------
+_HOST_RULE_RX = re.compile(r"^[a-z0-9*.-]{1,253}$")
+
+
+def _match_host(host, pattern):
+    host = (host or "").lower().rstrip(".")
+    pattern = (pattern or "").lower().strip().rstrip(".")
+    if not host or not pattern:
+        return False
+    if pattern.startswith("*."):
+        base = pattern[2:]
+        return host.endswith("." + base) and len(host) > len(base) + 1
+    return host == pattern
+
+
+def _extract_host_pattern(raw):
+    text = (raw or "").strip().strip("`_\"'")
+    if not text:
+        return ""
+    if "://" in text:
+        try:
+            parts = urllib.parse.urlsplit(text)
+            text = (parts.hostname or "").lower()
+        except ValueError:
+            return ""
+    else:
+        text = text.split("/")[0].split(":")[0].lower()
+    return text if _HOST_RULE_RX.match(text) else ""
+
+
+class ScopePolicy:
+    """Fail-closed kapsam kuralı: allowlist, denylist, yasaklı yol ve HTTP metotları."""
+
+    def __init__(self, allowed_hosts=None, denied_hosts=None,
+                 denied_paths=None, allowed_methods=None):
+        self.allowed_hosts = [p for p in (_extract_host_pattern(h) for h in (allowed_hosts or [])) if p]
+        self.denied_hosts = [p for p in (_extract_host_pattern(h) for h in (denied_hosts or [])) if p]
+        self.denied_paths = [str(p).strip() for p in (denied_paths or []) if str(p).strip()]
+        methods = allowed_methods or ["GET", "HEAD", "OPTIONS"]
+        self.allowed_methods = frozenset(str(m).upper().strip() for m in methods if str(m).strip())
+
+    @classmethod
+    def from_dict(cls, data):
+        if not isinstance(data, dict):
+            return cls()
+        return cls(
+            allowed_hosts=data.get("in_scope") or data.get("allowed_hosts") or [],
+            denied_hosts=data.get("out_of_scope") or data.get("denied_hosts") or [],
+            denied_paths=data.get("denied_paths") or data.get("excluded_paths") or [],
+            allowed_methods=data.get("allowed_methods") or ["GET", "HEAD", "OPTIONS"],
+        )
+
+    @classmethod
+    def from_json_file(cls, path):
+        import json
+        with open(path, "r", encoding="utf-8") as fh:
+            return cls.from_dict(json.load(fh))
+
+    @classmethod
+    def from_markdown(cls, text):
+        """Standart scope.md metninden In-Scope / Out-of-Scope satırlarını fail-closed ayrıştırır."""
+        in_scope, out_scope, denied_paths = [], [], []
+        section = None
+        for raw_line in (text or "").splitlines():
+            line = raw_line.strip()
+            low = line.lower()
+            if low.startswith("#"):
+                if "out" in low and "scope" in low:
+                    section = "out"
+                elif "in" in low and "scope" in low:
+                    section = "in"
+                elif "excluded" in low or "denied" in low:
+                    section = "path"
+                continue
+            if not line:
+                continue
+            # Markdown liste işareti temizleme (- , * , • )
+            clean = re.sub(r"^\s*(?:[-+•]|\*|\d+\.)\s+", "", line).strip()
+            if not clean:
+                continue
+            item = clean.split()[0].strip("`,;")
+            if section == "in":
+                in_scope.append(item)
+            elif section == "out":
+                if item.startswith("/"):
+                    denied_paths.append(item)
+                else:
+                    out_scope.append(item)
+            elif section == "path" and item.startswith("/"):
+                denied_paths.append(item)
+        return cls(allowed_hosts=in_scope, denied_hosts=out_scope, denied_paths=denied_paths)
+
+    def is_allowed(self, url, method="GET"):
+        """(izinli_mi, gerekçe) döner. Belirsiz veya boş allowlist durumunda fail-closed (False)."""
+        if not self.allowed_hosts:
+            return False, "kapsam izin listesi boş (fail-closed)"
+        origin = normalize_origin(url)
+        if origin is None:
+            return False, "geçersiz veya tehlikeli URL"
+        _, host, _ = origin
+        m_upper = (method or "GET").upper().strip()
+        if self.allowed_methods and m_upper not in self.allowed_methods:
+            return False, "izin verilmeyen HTTP metodu: %s" % m_upper
+        for pat in self.denied_hosts:
+            if _match_host(host, pat):
+                return False, "kapsam dışı (denylist) alan adı: %s" % host
+        if not any(_match_host(host, pat) for pat in self.allowed_hosts):
+            return False, "izin listesinde bulunmayan alan adı: %s" % host
+        path = urllib.parse.urlsplit(url.strip()).path or "/"
+        for dp in self.denied_paths:
+            if path == dp or path.startswith(dp.rstrip("/") + "/"):
+                return False, "kapsam dışı yol: %s" % path
+        return True, ""
+

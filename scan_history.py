@@ -241,8 +241,29 @@ def _previous_scan(scan):
     return get_scan(row["id"]) if row else None
 
 
+def _historical_fingerprints_before(scan, before_rowid):
+    """Belirli bir taramadan daha eski aynı hedef+tür taramalarındaki tüm parmak izlerini döndürür."""
+    conn = _connect()
+    try:
+        rows = conn.execute(
+            "SELECT findings_json FROM scans WHERE target_key = ? AND kind = ? AND rowid < ?",
+            (scan["target_key"], scan["kind"], before_rowid)).fetchall()
+    finally:
+        conn.close()
+    seen = set()
+    for row in rows:
+        try:
+            for item in json.loads(row["findings_json"] or "[]"):
+                fp = item.get("fp")
+                if fp:
+                    seen.add(fp)
+        except Exception:
+            pass
+    return seen
+
+
 def diff_scans(scan_id, base_id=None):
-    """Tam fark: yeni / kapanan (bu taramada görülmeyen) / devam eden bulgular."""
+    """Tam fark: yeni / kapanan / devam eden / regresyon (önceden kapanıp geri dönen) bulgular."""
     new = get_scan(scan_id)
     if not new:
         return None
@@ -250,13 +271,17 @@ def diff_scans(scan_id, base_id=None):
     new_map = {f["fp"]: f for f in new["findings"]}
     if not base:
         return {"scan_id": new["id"], "base_scan_id": None, "base_created_at": None, "first_scan": True,
-                "new": list(new_map.values()), "fixed": [], "persisting": []}
+                "new": list(new_map.values()), "fixed": [], "persisting": [], "regressions": []}
     base_map = {f["fp"]: f for f in base["findings"]}
+    older_fps = _historical_fingerprints_before(new, base["rowid"])
+    new_items = [f for fp, f in new_map.items() if fp not in base_map]
+    regressions = [dict(f, status="REGRESSION") for f in new_items if f["fp"] in older_fps]
     return {"scan_id": new["id"], "base_scan_id": base["id"], "base_created_at": base["created_at"],
             "first_scan": False,
-            "new": [f for fp, f in new_map.items() if fp not in base_map],
+            "new": new_items,
             "fixed": [f for fp, f in base_map.items() if fp not in new_map],
-            "persisting": [f for fp, f in new_map.items() if fp in base_map]}
+            "persisting": [f for fp, f in new_map.items() if fp in base_map],
+            "regressions": regressions}
 
 
 def diff_brief(diff, limit=8):
@@ -265,10 +290,16 @@ def diff_brief(diff, limit=8):
 
     def brief(items):
         return [{"title": f.get("title", ""), "severity": f.get("severity", "")} for f in items[:limit]]
+    regs = diff.get("regressions") or []
     return {"base_scan_id": diff["base_scan_id"], "base_created_at": diff["base_created_at"],
             "first_scan": diff["first_scan"],
-            "counts": {"new": len(diff["new"]), "fixed": len(diff["fixed"]), "persisting": len(diff["persisting"])},
-            "new": brief(diff["new"]), "fixed": brief(diff["fixed"])}
+            "counts": {
+                "new": len(diff["new"]),
+                "fixed": len(diff["fixed"]),
+                "persisting": len(diff["persisting"]),
+                "regressions": len(regs),
+            },
+            "new": brief(diff["new"]), "fixed": brief(diff["fixed"]), "regressions": brief(regs)}
 
 
 # ---------------------------------------------------------------- silme / saklama
