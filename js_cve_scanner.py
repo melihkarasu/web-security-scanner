@@ -105,6 +105,16 @@ BASELINE_JS_VULNS = {
          "cves": ["CVE-2023-4316"],
          "summary": "zod < 3.22.3 karmaşık şema/e-posta doğrulamalarında kaynak tüketimi (DoS) riski; RetireJS standartlarıyla uyumlu olarak güncel yama sürümünde tutulmalıdır"},
     ],
+    "i18next": [
+        {"below": "26.3.4", "patched": "26.3.4", "severity": "ORTA", "cwe": "CWE-1321", "cvss": 5.3,
+         "cves": ["CVE-2026-63402", "GHSA-6jcc-5g8w-32mx"],
+         "summary": "i18next < 26.3.4 deepExtend fonksiyonunun kalıtımsal yerleşik nesnelere (inherited built-ins) özyinelemeli girmesiyle paylaşılan nesne bozulması (DoS)"},
+    ],
+    "@waline/client": [
+        {"below": "999.0.0", "patched": "Yama bekleniyor (vendor advisory)", "severity": "KRİTİK", "cwe": "CWE-79", "cvss": 9.0,
+         "cves": ["CVE-2026-64670", "GHSA-crj3-q72p-ggqm"],
+         "summary": "@waline/client yorum düzenleme önizlemelerinde (edit preview) sterilize edilmemiş içerik nedeniyle Stored XSS zafiyeti"},
+    ],
 }
 
 SCRIPT_SRC_RE = re.compile(r"""<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["']""", re.I)
@@ -125,6 +135,8 @@ LIB_EXTRACT_PATTERNS = [
     ("sweetalert2", re.compile(r"sweetalert2(?:\.all)?(?:\.min)?(?:[.-]|@|/)v?(\d+\.\d+\.\d+)", re.I)),
     ("chart.js", re.compile(r"chart(?:\.js)?(?:\.bundle)?(?:\.min)?(?:[.-]|@|/)v?(\d+\.\d+\.\d+)", re.I)),
     ("zod", re.compile(r"\bzod(?:\.min)?(?:[.-]|@|/)v?(\d+\.\d+\.\d+)", re.I)),
+    ("i18next", re.compile(r"\bi18next(?:\.min)?(?:[.-]|@|/)v?(\d+\.\d+\.\d+)", re.I)),
+    ("@waline/client", re.compile(r"@waline/client(?:@|/)v?(\d+\.\d+\.\d+)", re.I)),
 ]
 
 BANNER_PATTERNS = [
@@ -132,6 +144,8 @@ BANNER_PATTERNS = [
     ("jquery", re.compile(r"jQuery\s+JavaScript\s+Library\s+v?(\d+\.\d+\.\d+)|/\*!\s*jQuery\s+v(\d+\.\d+\.\d+)", re.I)),
     ("bootstrap", re.compile(r"Bootstrap\s+v(\d+\.\d+\.\d+)", re.I)),
     ("lodash", re.compile(r"lodash\s+(\d+\.\d+\.\d+)|VERSION\s*=\s*['\"](\d+\.\d+\.\d+)['\"].*lodash", re.I)),
+    ("i18next", re.compile(r"i18next\s+v?(\d+\.\d+\.\d+)", re.I)),
+    ("@waline/client", re.compile(r"@waline/client\s+v?(\d+\.\d+\.\d+)", re.I)),
     ("moment", re.compile(r"moment\.js[\s\S]{0,120}?version\s*:\s*(\d+\.\d+\.\d+)", re.I)),
     ("dompurify", re.compile(r"DOMPurify\s+(\d+\.\d+\.\d+)", re.I)),
     ("handlebars", re.compile(r"handlebars\s+v(\d+\.\d+\.\d+)", re.I)),
@@ -745,6 +759,72 @@ NPM_SCA_PACKAGE_RULES = {
             "Stack Exhaustion DoS) zafiyeti."
         ),
     },
+    # --- 30 Kasım 2026 Upstream Güvenlik Radarı NPM CVE Bültenleri ---
+    "@waline/client": {
+        "rule_id": "SCA-ADV-026",
+        "below": "999.0.0",
+        "patched": "Yama bekleniyor (vendor advisory)",
+        "severity": "KRİTİK",
+        "cwe": "CWE-79",
+        "cvss": 9.0,
+        "cves": ["CVE-2026-64670", "GHSA-crj3-q72p-ggqm"],
+        "summary": (
+            "@waline/client yorum düzenleme önizlemelerinde (edit preview) sterilize edilmemiş içerik nedeniyle "
+            "kalıcı XSS (Stored XSS) zafiyeti."
+        ),
+    },
+    "ruflo": {
+        "rule_id": "SCA-ADV-027",
+        "below": "3.16.3",
+        "patched": "3.16.3",
+        "severity": "KRİTİK",
+        "cwe": "CWE-306",
+        "cvss": 9.8,
+        "cves": ["CVE-2026-59726", "GHSA-c4hm-4h84-2cf3"],
+        "summary": (
+            "ruflo < 3.16.3 varsayılan Docker Compose kurulumlarında MCP köprüsü üzerinden kimlik doğrulamasız "
+            "uzaktan kod çalıştırma (Unauthenticated RCE) zafiyeti."
+        ),
+    },
+    "xo-server": {
+        "rule_id": "SCA-ADV-028",
+        "below": "999.0.0",
+        "patched": "Yama bekleniyor (vendor advisory)",
+        "severity": "KRİTİK",
+        "cwe": "CWE-287",
+        "cvss": 9.8,
+        "cves": ["CVE-2026-133469", "GHSA-2r3w-c2vx-fv5g"],
+        "summary": (
+            "xo-server (Xen Orchestra) içinde boş nesne ({} / empty-object) login token doğrulama atlatma "
+            "(Authentication Bypass) zafiyeti."
+        ),
+    },
+    "i18next": {
+        "rule_id": "SCA-ADV-029",
+        "below": "26.3.4",
+        "patched": "26.3.4",
+        "severity": "ORTA",
+        "cwe": "CWE-1321",
+        "cvss": 5.3,
+        "cves": ["CVE-2026-63402", "GHSA-6jcc-5g8w-32mx"],
+        "summary": (
+            "i18next < 26.3.4 sürümlerinde deepExtend fonksiyonunun kalıtımsal yerleşik nesnelere (inherited built-ins) "
+            "özyinelemeli girmesi sonucu paylaşılan nesne bozulması (DoS) zafiyeti."
+        ),
+    },
+    "isomorphic-git": {
+        "rule_id": "SCA-ADV-030",
+        "below": "1.38.6",
+        "patched": "1.38.6",
+        "severity": "ORTA",
+        "cwe": "CWE-789",
+        "cvss": 5.3,
+        "cves": ["CVE-2026-63476", "GHSA-9x82-4j54-863h"],
+        "summary": (
+            "isomorphic-git < 1.38.6 sürümlerinde saldırgan kontrolündeki delta hedef boyutu üzerinden "
+            "sınırsız bellek tahsisi (OOM DoS) zafiyeti."
+        ),
+    },
 }
 
 UNBOUNDED_PINNING_CALL_RE = re.compile(
@@ -1064,6 +1144,110 @@ def scan_npm_sca_advisories_in_file(rel_path, content):
                         "aedes < 1.1.1 sürümlerinde yakalanmayan istisnalar ve kontrolsüz kaynak tüketimi sunucuyu çökertebilir."
                     ),
                     "fix": "aedes >= 1.1.1 sürümüne yükseltin, broker.on('clientError', ...) ile global hata dinleyicisi ve bağlantı kotası ekleyin.",
+                    "analyzer": "npm_sca_advisory",
+                    "verified": True,
+                })
+
+        # 10) MCP Bridge / Yardımcı Proxy Dış Ağ (0.0.0.0) Bağlama Riski (CVE-2026-59726 & Strix aa66dc2)
+        if re.search(r"""\b(?:mcp[_-]?bridge|ruflo|ncat|ModelContextProtocol|McpServer)\b""", content, re.I) and re.search(
+            r"""(?:0\.0\.0\.0|::(?!1\b)|INADDR_ANY)""", content
+        ):
+            lines = content.splitlines()
+            line_no = next((i for i, l in enumerate(lines, 1) if "0.0.0.0" in l or re.search(r"mcp|ruflo|ncat", l, re.I)), 1)
+            findings.append({
+                "rule_id": "SCA-ADV-031",
+                "category": "AI Ajan & MCP Bridge İzolasyonu (CVE-2026-59726 / Strix aa66dc2)",
+                "severity": "KRİTİK",
+                "cwe": "CWE-306",
+                "cvss": 9.8,
+                "title": "MCP Bridge veya Yardımcı Proxy 0.0.0.0 (Dış Ağ) Üzerinden Dinliyor (CVE-2026-59726)",
+                "file": rel_path,
+                "line": line_no,
+                "match": lines[line_no - 1].strip()[:120] if lines else "0.0.0.0 MCP/proxy bind",
+                "description": (
+                    "MCP köprüsü (ruflo/McpServer) veya ncat yardımcı proxy'si yalnızca 127.0.0.1 yerine 0.0.0.0 "
+                    "üzerinde dinleyecek şekilde yapılandırılmış; kimlik doğrulamasız uzaktan kod yürütme (RCE) riski taşır."
+                ),
+                "fix": "MCP köprülerini ve yardımcı proxy'leri yalnızca loopback (127.0.0.1) adresine bağlayın, dış erişim gerekiyorsa Bearer/mTLS kimlik doğrulaması zorunlu tutun ve ruflo >= 3.16.3 kullanın.",
+                "analyzer": "npm_sca_advisory",
+                "verified": True,
+            })
+
+        # 11) Güvensiz Deep Merge / deepExtend — Object.hasOwn() Eksikliği (CVE-2026-63402)
+        if re.search(r"""\bfunction\s+(?:deepExtend|deepMerge|mergeDeep)\b|\b(?:const|let|var)\s+(?:deepExtend|deepMerge|mergeDeep)\s*=""", content) and re.search(
+            r"""for\s*\(\s*(?:const|let|var)\s+\w+\s+in\s+""", content
+        ):
+            if not re.search(r"""Object\.hasOwn\s*\(|hasOwnProperty\.call\s*\(""", content):
+                lines = content.splitlines()
+                line_no = next((i for i, l in enumerate(lines, 1) if re.search(r"deepExtend|deepMerge|mergeDeep", l)), 1)
+                findings.append({
+                    "rule_id": "SCA-ADV-032",
+                    "category": "Prototype Pollution & Deep Merge Güvenliği (CVE-2026-63402)",
+                    "severity": "ORTA",
+                    "cwe": "CWE-1321",
+                    "cvss": 5.3,
+                    "title": "Özyinelemeli deepExtend/deepMerge İçinde Object.hasOwn() Kontrolü Eksik (CVE-2026-63402)",
+                    "file": rel_path,
+                    "line": line_no,
+                    "match": lines[line_no - 1].strip()[:120] if lines else "deepExtend/deepMerge",
+                    "description": (
+                        "Özyinelemeli nesne birleştirme fonksiyonu for..in döngüsünde Object.hasOwn() kontrolü yapmadan "
+                        "kalıtımsal yerleşik özellikleri (inherited built-ins) işliyor (i18next CVE-2026-63402 vektörü)."
+                    ),
+                    "fix": "Tüm özyinelemeli kopyalama/birleştirme döngülerinde Object.hasOwn(src, key) zorunlu tutun, '__proto__'/'constructor'/'prototype' anahtarlarını reddedin, Object.create(null) kullanın ve i18next >= 26.3.4 sürümüne geçin.",
+                    "analyzer": "npm_sca_advisory",
+                    "verified": True,
+                })
+
+        # 12) Gevşek Auth Token Kontrolü — Boş Nesne ({}) Auth Bypass Riski (CVE-2026-133469)
+        if re.search(r"""if\s*\(\s*(?:req\.(?:body|query|headers)\.(?:token|authToken|sessionToken)|(?:login|auth|session)?[Tt]oken)\s*\)""", content):
+            if not re.search(r"""typeof\s+[^;=\n]*(?:token|Token)\s*===?\s*["']string["']|z\.string\s*\(|v\.string\s*\(""", content):
+                lines = content.splitlines()
+                line_no = next(
+                    (i for i, l in enumerate(lines, 1) if re.search(r"if\s*\([^)]*[Tt]oken\s*\)", l)),
+                    1,
+                )
+                findings.append({
+                    "rule_id": "SCA-ADV-033",
+                    "category": "Kimlik Doğrulama Şema Güvenliği (CVE-2026-133469)",
+                    "severity": "YÜKSEK",
+                    "cwe": "CWE-287",
+                    "cvss": 8.6,
+                    "title": "Kimlik Doğrulama Token Kontrolünde Katı String Tip Doğrulaması Eksik — Boş Nesne {} Bypass Riski (CVE-2026-133469)",
+                    "file": rel_path,
+                    "line": line_no,
+                    "match": lines[line_no - 1].strip()[:120] if lines else "if (token)",
+                    "description": (
+                        "Kimlik doğrulama akışında token yalnızca truthy kontrolüyle (if (token)) doğrulanıyor. "
+                        "JavaScript'te boş nesne ({}) truthy olduğu için JSON isteklerinde tip zorlamasıyla auth bypass oluşabilir (xo-server CVE-2026-133469)."
+                    ),
+                    "fix": "Token doğrulamasında her zaman `typeof token === 'string' && token.length >= MIN_LEN` veya Zod/Valibot katı string şeması kullanın.",
+                    "analyzer": "npm_sca_advisory",
+                    "verified": True,
+                })
+
+        # 13) Canlı Önizleme (Edit Preview) Bileşenlerinde Sanitize Edilmemiş DOM XSS (CVE-2026-64670)
+        if re.search(r"""\b(?:commentPreview|editPreview|markdownPreview|previewHtml|renderPreview)\b""", content, re.I) and re.search(
+            r"""(?:innerHTML\s*=|dangerouslySetInnerHTML|v-html)""", content
+        ):
+            if not re.search(r"""DOMPurify\.sanitize|vibeSetHTML|\.setHTML\s*\(|sanitizeHtml""", content):
+                lines = content.splitlines()
+                line_no = next((i for i, l in enumerate(lines, 1) if re.search(r"innerHTML|dangerouslySetInnerHTML|v-html", l)), 1)
+                findings.append({
+                    "rule_id": "SCA-ADV-034",
+                    "category": "Önizleme Bileşeni DOM XSS Güvenliği (CVE-2026-64670)",
+                    "severity": "KRİTİK",
+                    "cwe": "CWE-79",
+                    "cvss": 9.0,
+                    "title": "Canlı Düzenleme Önizlemesinde (Edit Preview) Sanitize Edilmemiş HTML Enjeksiyonu (CVE-2026-64670)",
+                    "file": rel_path,
+                    "line": line_no,
+                    "match": lines[line_no - 1].strip()[:120] if lines else "preview innerHTML",
+                    "description": (
+                        "Yorum veya Markdown düzenleme önizleme bileşeni sterilize edilmeden DOM'a (innerHTML/v-html/dangerouslySetInnerHTML) "
+                        "yazılıyor (@waline/client CVE-2026-64670 Stored XSS vektörü)."
+                    ),
+                    "fix": "Yalnızca kalıcı görünümlerde değil, tüm canlı önizleme (edit preview) bileşenlerinde de çıktıyı DOMPurify.sanitize() veya native element.setHTML() ile temizleyin.",
                     "analyzer": "npm_sca_advisory",
                     "verified": True,
                 })

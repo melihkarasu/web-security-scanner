@@ -68,7 +68,36 @@ CAIDO_HTTPQL_GRAMMAR_PROMPT = (
     "- Record and finalize every confirmed vulnerability finding first before generating any remediation diff.\n"
     "- Delegate remediation by concrete task context (file, CWE, reproduction proof) rather than hardcoded agent roles.\n"
     "- Validate every generated remediation patch (no secret leakage, no dangerous sink regressions) before attaching it to the recorded finding.\n"
+    "AUXILIARY PROXY & MCP BRIDGE ISOLATION (Strix aa66dc2 / CVE-2026-59726):\n"
+    "- Keep any ncat fallback proxy, local helper listener, or MCP bridge strictly loopback-only (127.0.0.1 / ::1); NEVER bind to 0.0.0.0 or expose unauthenticated SSE/JSON-RPC ports.\n"
 )
+
+_LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
+
+
+def validate_loopback_bind(bind_addr: str) -> dict:
+    """
+    Strix aa66dc2 & CVE-2026-59726 (ruflo) uyarlaması:
+    Yardımcı proxy (ncat fallback) veya MCP köprüsü bağlama adresinin yalnızca loopback olmasını doğrular.
+    """
+    raw = (bind_addr or "").strip()
+    if not raw:
+        return {"valid": False, "host": "", "reason": "Bağlama adresi boş; açıkça 127.0.0.1 belirtilmelidir."}
+    host = raw
+    if "://" in host:
+        host = host.split("://", 1)[1].split("/", 1)[0]
+    if host.startswith("["):
+        host = host[1:].split("]", 1)[0]
+    elif host.count(":") == 1:
+        host = host.split(":", 1)[0]
+    host_low = host.lower()
+    if host_low in _LOOPBACK_HOSTS or host_low.startswith("127."):
+        return {"valid": True, "host": host_low, "reason": "Loopback-only bağlama doğrulandı."}
+    return {
+        "valid": False,
+        "host": host_low,
+        "reason": f"Güvensiz dış ağ bağlaması ({host_low}); yardımcı proxy ve MCP köprüleri yalnızca 127.0.0.1 / ::1 üzerinde dinlemelidir.",
+    }
 
 _PATCH_DANGEROUS_SINKS_RE = re.compile(
     r"""(?i)(?:^\+.*(?:\beval\s*\(|\bshell\s*=\s*True\b|\.innerHTML\s*=|rejectUnauthorized\s*:\s*false|verify\s*=\s*False\b|dangerouslySetInnerHTML))""",

@@ -211,6 +211,83 @@ class JsCveScannerTests(unittest.TestCase):
         dast_fnd = active_scan_engine.test_bootstrap_and_preauth_endpoints(mock_budibase, "http://localhost:3000")
         self.assertTrue(any("CVE-2026-122247" in f["title"] for f in dast_fnd))
 
+    def test_nov30_2026_radar_updates(self):
+        import json, strix_engine, active_scan_engine, deep_sast_engine
+
+        # 1. 5 new NPM advisories in package.json (SCA-ADV-026..030)
+        pkg_json = json.dumps({
+            "dependencies": {
+                "@waline/client": "3.4.0",
+                "ruflo": "3.16.2",
+                "xo-server": "5.140.0",
+                "i18next": "26.3.3",
+                "isomorphic-git": "1.38.5",
+            }
+        })
+        findings = js_cve_scanner.scan_file_for_js_cves("package.json", pkg_json, allow_network=False)
+        rule_ids = {f["rule_id"] for f in findings}
+        for rid in ("SCA-ADV-026", "SCA-ADV-027", "SCA-ADV-028", "SCA-ADV-029", "SCA-ADV-030"):
+            self.assertIn(rid, rule_ids)
+
+        # Patched versions should not trigger
+        pkg_patched = json.dumps({"dependencies": {"ruflo": "3.16.3", "i18next": "26.3.4", "isomorphic-git": "1.38.6"}})
+        self.assertEqual(js_cve_scanner.scan_file_for_js_cves("package.json", pkg_patched, allow_network=False), [])
+
+        # 2. Frontend CDN <script src> detection for i18next & @waline/client
+        html_cdn = '<script src="https://cdn.jsdelivr.net/npm/i18next@26.3.3/i18next.min.js"></script>\n<script src="https://unpkg.com/@waline/client@3.4.0/dist/waline.js"></script>'
+        f_cdn = js_cve_scanner.scan_file_for_js_cves("index.html", html_cdn, allow_network=False)
+        cdn_titles = " ".join(f["title"] for f in f_cdn)
+        self.assertIn("i18next", cdn_titles)
+        self.assertIn("@waline/client", cdn_titles)
+
+        # 3. Code-level SAST checks (SCA-ADV-031..034)
+        f_mcp = js_cve_scanner.scan_file_for_js_cves(
+            "src/mcp.ts", 'const server = new McpServer(); server.listen(3000, "0.0.0.0");', allow_network=False
+        )
+        self.assertTrue(any(f["rule_id"] == "SCA-ADV-031" for f in f_mcp))
+
+        f_merge = js_cve_scanner.scan_file_for_js_cves(
+            "src/utils.js", "function deepExtend(dst, src) { for (const k in src) { dst[k] = src[k]; } return dst; }", allow_network=False
+        )
+        self.assertTrue(any(f["rule_id"] == "SCA-ADV-032" for f in f_merge))
+
+        f_auth = js_cve_scanner.scan_file_for_js_cves(
+            "src/auth.js", "export function verify(req) { if (req.body.token) return true; }", allow_network=False
+        )
+        self.assertTrue(any(f["rule_id"] == "SCA-ADV-033" for f in f_auth))
+
+        f_prev = js_cve_scanner.scan_file_for_js_cves(
+            "src/editor.js", "function renderPreview(md) { commentPreview.innerHTML = md; }", allow_network=False
+        )
+        self.assertTrue(any(f["rule_id"] == "SCA-ADV-034" for f in f_prev))
+
+        # 4. deep_sast_engine AI-SEC-011 rule for docker-compose / ncat 0.0.0.0
+        ai11 = [r for r in deep_sast_engine.EXTRA_RULES if r[0] == "AI-SEC-011"]
+        self.assertEqual(len(ai11), 1)
+        self.assertIsNotNone(ai11[0][5].search("ncat -l 0.0.0.0 8080"))
+        self.assertIsNone(ai11[0][5].search("ncat -l 127.0.0.1 8080"))
+
+        # 5. Strix loopback bind validator (usestrix/strix aa66dc2)
+        self.assertTrue(strix_engine.validate_loopback_bind("127.0.0.1:8080")["valid"])
+        self.assertTrue(strix_engine.validate_loopback_bind("[::1]:8080")["valid"])
+        self.assertFalse(strix_engine.validate_loopback_bind("0.0.0.0:8080")["valid"])
+
+        # 6. DAST MCP & empty-object {} auth bypass probe
+        class MockMcpAuthClient:
+            def get(self, url, headers=None):
+                if "/mcp" in url:
+                    return {"status": 200, "headers": {"Content-Type": "text/event-stream"}, "body": "event: endpoint\ndata: /messages?sessionId=1\n"}
+                return {"status": 404, "headers": {}, "body": ""}
+            def request(self, url, method="POST", headers=None, data=None, timeout=10):
+                if "/api/login" in url:
+                    return {"status": 200, "headers": {"Set-Cookie": "sid=abc"}, "body": '{"authenticated": true}'}
+                return {"status": 401, "headers": {}, "body": '{"error": "unauthorized"}'}
+
+        dast_findings = active_scan_engine.test_mcp_and_empty_object_auth(MockMcpAuthClient(), "http://localhost:3000")
+        dast_titles = " ".join(f["title"] for f in dast_findings)
+        self.assertIn("CVE-2026-59726", dast_titles)
+        self.assertIn("CVE-2026-133469", dast_titles)
+
 
 if __name__ == "__main__":
     unittest.main()

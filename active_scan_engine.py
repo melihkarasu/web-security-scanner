@@ -1071,6 +1071,9 @@ def test_hpp_and_cache_poisoning(client, base_url):
     # 5. Bootstrap & Pre-Auth Uç Nokta Kontrolleri (CVE-2026-122247 Budibase, CVE-2026-114516 Etherpad, CVE-2026-58192 Appium)
     findings.extend(test_bootstrap_and_preauth_endpoints(client, base_url))
 
+    # 6. Açık MCP Bridge & Boş Nesne ({}) Auth Bypass Kontrolleri (30 Kasım 2026 Radarı: CVE-2026-59726 & CVE-2026-133469)
+    findings.extend(test_mcp_and_empty_object_auth(client, base_url))
+
     return findings
 
 
@@ -1221,6 +1224,79 @@ def test_bootstrap_and_preauth_endpoints(client, base_url):
                 "cwe": "CWE-22",
                 "fix": "@appium/storage-plugin >= 1.1.6 sürümüne güncelleyin ve tüm dosya depolama/silme uç noktalarını güçlü kimlik doğrulaması ile koruyun.",
             })
+
+    return findings
+
+
+def test_mcp_and_empty_object_auth(client, base_url):
+    """
+    30 Kasım 2026 Upstream Radarı DAST Kontrolleri (güvenli / non-destructive):
+    1. Kimlik doğrulamasız dışa açık MCP (Model Context Protocol) bridge SSE/JSON-RPC uç noktası (CVE-2026-59726 ruflo & Strix aa66dc2)
+    2. JSON login/token uç noktalarında boş nesne ({}) tip zorlama auth bypass kontrolü (CVE-2026-133469 xo-server)
+    """
+    findings = []
+    parsed = urllib.parse.urlparse(base_url)
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+
+    # 1) Dışa açık kimlik doğrulamasız MCP Bridge / SSE uç noktası kontrolü (salt-okunur GET)
+    for ep in ("/mcp", "/sse", "/mcp/sse", "/api/mcp"):
+        probe = f"{origin}{ep}"
+        resp = client.get(probe, headers={"Accept": "text/event-stream, application/json"})
+        status = resp.get("status") or 0
+        body = (resp.get("body") or "")[:2000]
+        hdrs = {str(k).lower(): str(v).lower() for k, v in (resp.get("headers") or {}).items()}
+        ct = hdrs.get("content-type", "")
+        low_body = body.lower()
+        if status == 200 and (
+            "text/event-stream" in ct
+            or ("jsonrpc" in low_body and any(k in low_body for k in ("tools/list", "mcp", "sessionid", "endpoint")))
+            or ("event: endpoint" in low_body)
+        ):
+            findings.append({
+                "test": "MCP Bridge & Auth Type-Confusion Check",
+                "severity": "KRİTİK",
+                "title": "Kimlik Doğrulamasız Dışa Açık MCP Bridge (SSE / JSON-RPC) Yüzeyi (CVE-2026-59726)",
+                "url": probe,
+                "param": ep,
+                "payload": ep,
+                "evidence": f"GET {ep} kimlik doğrulaması olmadan HTTP 200 (Content-Type: {ct or 'n/a'}) döndürdü: {body[:160]}",
+                "cwe": "CWE-306",
+                "fix": "MCP köprülerini ve yardımcı proxy'leri yalnızca 127.0.0.1 (loopback) adresine bağlayın, dış erişimde zorunlu Bearer/mTLS kimlik doğrulaması uygulayın ve ruflo >= 3.16.3 kullanın.",
+            })
+            break
+
+    # 2) Boş Nesne ({}) Auth Bypass (Type Confusion) Kontrolü (CVE-2026-133469)
+    if hasattr(client, "request"):
+        payload_json = json.dumps({"token": {}, "username": "", "password": {}})
+        for ep in ("/api/login", "/api/auth/login", "/auth/token"):
+            probe = f"{origin}{ep}"
+            resp = client.request(
+                probe,
+                method="POST",
+                headers={"Content-Type": "application/json", "Accept": "application/json"},
+                data=payload_json.encode("utf-8"),
+            )
+            status = resp.get("status") or 0
+            body = (resp.get("body") or "")[:2000]
+            low_body = body.lower()
+            hdrs = {str(k).lower(): str(v).lower() for k, v in (resp.get("headers") or {}).items()}
+            has_session_grant = (
+                "set-cookie" in hdrs
+                or any(k in low_body for k in ('"authenticated":true', '"access_token"', '"jwt"', '"session"'))
+            )
+            if status == 200 and has_session_grant and "error" not in low_body:
+                findings.append({
+                    "test": "MCP Bridge & Auth Type-Confusion Check",
+                    "severity": "KRİTİK",
+                    "title": "Boş Nesne ({}) Login Token Doğrulama Atlatma (Empty-Object Auth Bypass — CVE-2026-133469)",
+                    "url": probe,
+                    "param": "token={}",
+                    "payload": payload_json,
+                    "evidence": f"POST {ep} boş nesne token ({{}}) ile HTTP 200 ve oturum/token yanıtı döndürdü: {body[:160]}",
+                    "cwe": "CWE-287",
+                    "fix": "Kimlik doğrulama middleware'inde katı string tip kontrolü (`typeof token === 'string' && token.length >= MIN_LEN` veya Zod/Valibot şema doğrulaması) uygulayın.",
+                })
+                break
 
     return findings
 

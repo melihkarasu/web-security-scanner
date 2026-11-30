@@ -852,6 +852,9 @@ EXTRA_RULES = [
     ("AI-SEC-010", "AI & Ajan Güvenliği", "YÜKSEK", "CWE-79", "LLM Çıktısının Temizlenmeden HTML DOM Sink'ine Yazılması",
      re.compile(r"(?:innerHTML|outerHTML|dangerouslySetInnerHTML)\s*[:=]\s*[^;\n]*(?:llm|gpt|claude|gemini|assistant|completion|aiResponse|markdown)", re.IGNORECASE),
      "LLM tarafından üretilen metin/HTML doğrudan DOM sink'ine yazılıyor; Stored/Indirect Prompt Injection üzerinden DOM XSS oluşur. Sanitizer API / DOMPurify kullanın."),
+    ("AI-SEC-011", "AI & Ajan Güvenliği", "KRİTİK", "CWE-306", "CVE-2026-59726 / Strix aa66dc2: MCP Bridge veya Yardımcı Proxy'nin 0.0.0.0 / Dış Ağa Açılması",
+     re.compile(r"(?i)(?:ruflo|mcp[-_]?bridge|mcp[-_]?server|ncat)[^\n]*(?:0\.0\.0\.0|--host\s+0\.0\.0\.0|-l\s+0\.0\.0\.0)|^\s*-\s*[\"']?(?:0\.0\.0\.0:)?\d{2,5}:(?:3000|3001|8080|8765|9000)\b.*(?:mcp|ruflo)", re.IGNORECASE),
+     "30 Kasım 2026 Radarı (CVE-2026-59726 ruflo & usestrix/strix aa66dc2): MCP köprüleri ve ncat yardımcı proxy'leri varsayılan olarak 0.0.0.0 yerine yalnızca 127.0.0.1 (loopback) üzerinde dinlemeli; dış port yayını gerekiyorsa Bearer token veya mTLS zorunlu tutulmalıdır."),
     # --- Faz 2: Cloud IAM, IaC & Modern Protokoller ---
     ("CLOUD-001", "Bulut & IaC Güvenliği", "KRİTİK", "CWE-732", "AWS S3 Genel Erişim ACL (public-read / block_public_acls=false)",
      re.compile(r"acl\s*=\s*[\"']public-read(?:-write)?[\"']|block_public_acls\s*=\s*false|ignore_public_acls\s*=\s*false", re.IGNORECASE),
