@@ -194,6 +194,53 @@ def attach_reviewed_patch(recorded_finding: dict, patch_diff: str) -> dict:
         rec["workflow_state"] = "patch_rejected"
     return rec
 
+
+class ScopedTestResourceTracker:
+    """
+    vxcontrol/pentagi bfe9bf1 uyarlaması:
+    Her kurulum/tarama çağrısı için bağımsız bir kapsam (bound) tutar ve oturum bitiminde
+    YALNIZCA bu test oturumu tarafından oluşturulan geçici dosya/dizin/kayıtları temizler
+    ('factory reset of only what the test creates').
+    """
+
+    def __init__(self, base_dir: str):
+        self.base_dir = os.path.realpath(base_dir)
+        self._created_paths = []
+        self._callbacks = []
+
+    def track_path(self, path: str) -> str:
+        real = os.path.realpath(path)
+        if not (real == self.base_dir or real.startswith(self.base_dir + os.sep)):
+            raise ValueError(f"İzole kapsam dışı yol takip edilemez: {path}")
+        if real != self.base_dir and real not in self._created_paths:
+            self._created_paths.append(real)
+        return real
+
+    def track_cleanup(self, fn):
+        if callable(fn):
+            self._callbacks.append(fn)
+
+    def reset_created(self) -> dict:
+        removed, errors = [], []
+        for fn in reversed(self._callbacks):
+            try:
+                fn()
+            except Exception as exc:
+                errors.append(str(exc)[:160])
+        self._callbacks.clear()
+        for p in sorted(self._created_paths, key=len, reverse=True):
+            try:
+                if os.path.isdir(p) and not os.path.islink(p):
+                    shutil.rmtree(p, ignore_errors=False)
+                    removed.append(p)
+                elif os.path.exists(p) or os.path.islink(p):
+                    os.unlink(p)
+                    removed.append(p)
+            except Exception as exc:
+                errors.append(f"{p}: {str(exc)[:120]}")
+        self._created_paths.clear()
+        return {"removed": removed, "errors": errors, "clean": len(errors) == 0}
+
 _HTTPQL_VALID_FIELDS = {
     "req.method": "str", "req.host": "str", "req.path": "str", "req.query": "str",
     "req.ext": "str", "req.raw": "str", "req.port": "int", "req.len": "int",

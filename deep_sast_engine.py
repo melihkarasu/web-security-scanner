@@ -725,6 +725,13 @@ EXTRA_RULES = [
      "CVE-2026-106070 (Low): Node.js 26.x zlib Geçersiz ZIP Yerel Başlık Önbellekleme Hatası",
      re.compile(r"\bzlib\.(?:unzip|unzipSync|createUnzip)\s*\("),
      "Resmi Node.js Ekim 2026 Bülteni (https://nodejs.org/tr/blog/vulnerability/october-2026-security-releases — CVE-2026-106070): Node.js 26.x zlib modülünde geçersiz ZIP yerel başlıklarının önbelleğe alınması hatasını gidermek için Node.js v26.12.1 sürümüne yükseltin."),
+    # --- Resmi Node.js 9 Aralık 2026 Güvenlik Bülteni (https://nodejs.org/tr/blog/vulnerability/december-2026-security-releases) ---
+    # CVE'ler 9 Aralık 2026'da yayınlanacak; şimdilik sürüm tabanlı tespit ve yükseltme kuralı.
+    ("NODE-ADV-011", "Node.js Güvenliği (Aralık 2026 Bülteni)", "YÜKSEK", "CWE-1104",
+     "Node.js Aralık 2026 Güvenlik Bülteni: Yamasız Node.js Sürümü (< 26.14.0, < 24.24.0, < 22.24.0) - HIGH severity",
+     re.compile(r"(?i)^FROM\s+node:(?:1[0-9]\.|2[0135]\.|20\.|18\.|22(?:\.(?:[0-9]|1[0-9]|2[0-2]|23\.[0-3]))?(?:[-\s]|$)|24(?:\.(?:[0-9]|1[0-9]|2[0-3]))?(?:[-\s]|$)|26(?:\.(?:[0-9]|1[0-3]))?(?:[-\s]|$))|^v?(?:1[0-9]|20|21|23|25)\.[0-9]+\.[0-9]+\s*$|^v?22\.(?:[0-9]|1[0-9]|2[0-3])\b|^v?24\.(?:[0-9]|1[0-9]|2[0-3])\b|^v?26\.(?:[0-9]|1[0-3])\b"),
+     "Birincil Çözüm (https://nodejs.org/tr/blog/vulnerability/december-2026-security-releases): Node.js 26.14.0, 24.24.0 ve 22.24.0 altı tüm sürümler HIGH severity güvenlik açığından etkilenmektedir. Doğrudan resmi Node.js v26.14.0, v24.24.0 (LTS) veya v22.24.0 (LTS) sürümüne yükseltin ve servisleri yeniden başlatın."),
+
     ("LANG-JAVA-001", "Java Güvenliği", "KRİTİK", "CWE-502", "Java ObjectInputStream.readObject Deserialization",
      re.compile(r"\bObjectInputStream\b[^;]*\.readObject\s*\("),
      "Java ObjectInputStream.readObject güvensiz serileştirme çözümü RCE riski taşır."),

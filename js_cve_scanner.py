@@ -50,6 +50,9 @@ BASELINE_JS_VULNS = {
          "cves": ["CVE-2018-14040", "CVE-2018-14042", "CVE-2019-8331"], "summary": "Bootstrap < 3.4.1 data-target / tooltip / popover DOM XSS zafiyeti"},
         {"at_or_above": "4.0.0", "below": "4.3.1", "patched": "4.6.2 / 5.3.3", "severity": "ORTA", "cwe": "CWE-79", "cvss": 6.1,
          "cves": ["CVE-2019-8331"], "summary": "Bootstrap 4.x < 4.3.1 tooltip/popover data-template XSS zafiyeti"},
+        {"at_or_above": "6.0.0", "below": "6.0.1", "patched": "6.0.0-alpha.2 / 5.3.3", "severity": "ORTA", "cwe": "CWE-79", "cvss": 6.1,
+         "cves": ["CVE-2026-141416", "GHSA-hhp5-vh47-5858"],
+         "summary": "Bootstrap 6.0.0-alpha.1 Datepicker data-bs-vcp-options özniteliği üzerinden XSS (RetireJS 6f15a3f)"},
     ],
     "lodash": [
         {"below": "4.17.21", "patched": "4.17.21", "severity": "YÜKSEK", "cwe": "CWE-94", "cvss": 7.5,
@@ -62,8 +65,14 @@ BASELINE_JS_VULNS = {
     "dompurify": [
         {"below": "2.4.1", "patched": "3.1.6", "severity": "YÜKSEK", "cwe": "CWE-79", "cvss": 7.5,
          "cves": ["CVE-2022-25887", "CVE-2024-45801"], "summary": "DOMPurify eski sürümde mXSS / derin yuvalama sanitizer bypass zafiyeti"},
-        {"at_or_above": "3.0.0", "below": "3.1.3", "patched": "3.1.6", "severity": "YÜKSEK", "cwe": "CWE-79", "cvss": 7.3,
+        {"at_or_above": "3.0.0", "below": "3.1.3", "patched": "3.5.0", "severity": "YÜKSEK", "cwe": "CWE-79", "cvss": 7.3,
          "cves": ["CVE-2024-45801", "CVE-2024-47875"], "summary": "DOMPurify < 3.1.3 DOM Clobbering / mXSS bypass zafiyeti"},
+        {"below": "3.4.18", "patched": "3.5.0", "severity": "ORTA", "cwe": "CWE-1336", "cvss": 6.1,
+         "cves": ["CVE-2026-140391", "GHSA-qm7q-q8h9-jg8q"],
+         "summary": "DOMPurify < 3.4.18 SAFE_FOR_TEMPLATES iç içe <form> / yetim kapanış etiketi ile şablon ifadesi yeniden birleşimi (XSS — RetireJS 6f15a3f)"},
+        {"below": "3.5.0", "patched": "3.5.0", "severity": "YÜKSEK", "cwe": "CWE-1336", "cvss": 7.5,
+         "cves": ["CVE-2026-144292", "GHSA-hrxw-jjj6-2g2j"],
+         "summary": "DOMPurify < 3.5.0 SAFE_FOR_TEMPLATES bypass: iç içe <form> çıktının yeniden ayrıştırılmasında canlı şablon ifadesi oluşturur (XSS — RetireJS 6f15a3f)"},
     ],
     "handlebars": [
         {"below": "4.7.7", "patched": "4.7.8", "severity": "KRİTİK", "cwe": "CWE-94", "cvss": 9.8,
@@ -825,6 +834,84 @@ NPM_SCA_PACKAGE_RULES = {
             "sınırsız bellek tahsisi (OOM DoS) zafiyeti."
         ),
     },
+    # --- 7 Aralık 2026 Upstream Güvenlik Radarı NPM CVE Bültenleri ---
+    "tar": {
+        "rule_id": "SCA-ADV-035",
+        "below": "8.0.0",
+        "patched": "8.0.0",
+        "severity": "YÜKSEK",
+        "cwe": "CWE-409",
+        "cvss": 7.5,
+        "cves": ["CVE-2026-140229"],
+        "summary": (
+            "tar < 8.0.0 sürümlerinde maxDecompressionRatio sınırı atlatılarak bellek tükenmesine "
+            "(Tar-bomb DoS) yol açan zafiyet."
+        ),
+    },
+    "vue-i18n": {
+        "rule_id": "SCA-ADV-036",
+        "below": "999.0.0",
+        "patched": "Yama bekleniyor (vendor advisory)",
+        "severity": "YÜKSEK",
+        "cwe": "CWE-79",
+        "cvss": 7.5,
+        "cves": ["CVE-2026-144408", "CVE-2026-144406"],
+        "summary": (
+            "vue-i18n içinde sanitizeTranslatedHtml fonksiyonunun kapatılmamış attribute değerleriyle atlatılması "
+            "(CVE-2026-144408 XSS) ve SSR sayfalarında escapeParameter HTML parse bozulması (CVE-2026-144406)."
+        ),
+    },
+    "websocket-driver": {
+        "rule_id": "SCA-ADV-037",
+        "below": "0.8.3",
+        "patched": "0.8.3",
+        "severity": "YÜKSEK",
+        "cwe": "CWE-400",
+        "cvss": 7.5,
+        "cves": ["CVE-2026-144303", "CVE-2026-144302"],
+        "summary": (
+            "websocket-driver < 0.8.3 sürümlerinde ilk TCP paketinde başlıklarla birlikte erken veri gönderilerek "
+            "sunucu çökmesi (CVE-2026-144303) ve close frame sonrası veri akışıyla bellek tüketimi (CVE-2026-144302)."
+        ),
+    },
+    "engine.io": {
+        "rule_id": "SCA-ADV-038",
+        "below": "6.6.13",
+        "patched": "6.6.13",
+        "severity": "YÜKSEK",
+        "cwe": "CWE-400",
+        "cvss": 7.5,
+        "cves": ["CVE-2026-144306"],
+        "summary": (
+            "engine.io < 6.6.13 (Socket.IO altyapısı) sürümlerinde yetersiz bellek yönetimi kaynaklı DoS zafiyeti."
+        ),
+    },
+    "glob": {
+        "rule_id": "SCA-ADV-039",
+        "below": "14.0.6",
+        "patched": "14.0.6",
+        "severity": "ORTA",
+        "cwe": "CWE-185",
+        "cvss": 5.3,
+        "cves": ["CVE-2026-144291"],
+        "summary": (
+            "glob < 14.0.6 sürümlerinde kök dizin veya çalışma yolunda (cwd) süslü parantez {} bulunduğunda "
+            "ignore kurallarının sessizce atlatılması zafiyeti."
+        ),
+    },
+    "minimatch": {
+        "rule_id": "SCA-ADV-040",
+        "below": "11.0.10",
+        "patched": "11.0.10",
+        "severity": "DÜŞÜK",
+        "cwe": "CWE-1321",
+        "cvss": 3.7,
+        "cves": ["CVE-2026-141514"],
+        "summary": (
+            "minimatch < 11.0.10 sürümlerinde __proto__ anahtarı üzerinden paylaşımlı önbellek (cache) "
+            "ağırlıklarının atlatılması zafiyeti."
+        ),
+    },
 }
 
 UNBOUNDED_PINNING_CALL_RE = re.compile(
@@ -1248,6 +1335,83 @@ def scan_npm_sca_advisories_in_file(rel_path, content):
                         "yazılıyor (@waline/client CVE-2026-64670 Stored XSS vektörü)."
                     ),
                     "fix": "Yalnızca kalıcı görünümlerde değil, tüm canlı önizleme (edit preview) bileşenlerinde de çıktıyı DOMPurify.sanitize() veya native element.setHTML() ile temizleyin.",
+                    "analyzer": "npm_sca_advisory",
+                    "verified": True,
+                })
+
+        # 14) tar.extract / tar.x Arşiv Açma Sıkıştırma Oranı & Boyut Sınırı Eksikliği (CVE-2026-140229)
+        if re.search(r"""\btar\.(?:x|extract)\s*\(""", content) and not re.search(
+            r"""\b(?:maxDecompressionRatio|maxSize|maxBytes|maxEntries|MAX_ARCHIVE|filter\s*:)\b""", content
+        ):
+            lines = content.splitlines()
+            line_no = next((i for i, l in enumerate(lines, 1) if re.search(r"\btar\.(?:x|extract)\s*\(", l)), 1)
+            findings.append({
+                "rule_id": "SCA-ADV-042",
+                "category": "Arşiv & Tar-Bomb DoS Güvenliği (CVE-2026-140229)",
+                "severity": "YÜKSEK",
+                "cwe": "CWE-409",
+                "cvss": 7.5,
+                "title": "tar.extract() Çağrısında Sıkıştırma Oranı / Boyut Koruması Eksik (CVE-2026-140229)",
+                "file": rel_path,
+                "line": line_no,
+                "match": lines[line_no - 1].strip()[:120] if lines else "tar.extract()",
+                "description": (
+                    "tar.extract()/tar.x() çağrısında maxDecompressionRatio veya toplam boyut/girdi sınırı tespit edilmedi; "
+                    "tar < 8.0.0 sürümlerinde tar-bomb arşivleri bellek/disk tükenmesine (DoS) yol açabilir."
+                ),
+                "fix": "tar >= 8.0.0 sürümüne yükseltin ve arşiv açma öncesi maxDecompressionRatio, toplam bayt ile giriş sayısı sınırlarını uygulayın.",
+                "analyzer": "npm_sca_advisory",
+                "verified": True,
+            })
+
+        # 15) glob() Dinamik cwd + ignore Süslü Parantez {} Bypass Riski (CVE-2026-144291)
+        if re.search(r"""\bglob(?:Sync)?\s*\([^)]*ignore\s*:""", content, re.S) and re.search(r"""\bcwd\s*:""", content):
+            if not re.search(r"""replace\s*\([^)]*[{}]|\bescapeGlob\b|hasMagic""", content):
+                lines = content.splitlines()
+                line_no = next((i for i, l in enumerate(lines, 1) if re.search(r"\bglob(?:Sync)?\s*\(", l)), 1)
+                findings.append({
+                    "rule_id": "SCA-ADV-043",
+                    "category": "Dosya Yol Filtreleme Güvenliği (CVE-2026-144291)",
+                    "severity": "ORTA",
+                    "cwe": "CWE-185",
+                    "cvss": 5.3,
+                    "title": "glob() cwd + ignore Kullanımında Süslü Parantez ({}) Bypass Riski (CVE-2026-144291)",
+                    "file": rel_path,
+                    "line": line_no,
+                    "match": lines[line_no - 1].strip()[:120] if lines else "glob({ cwd, ignore })",
+                    "description": (
+                        "glob() çağrısında cwd ve ignore seçenekleri birlikte kullanılıyor. glob < 14.0.6 sürümlerinde "
+                        "çalışma dizini yolunda {} karakterleri varsa ignore kuralları sessizce atlatılabilir."
+                    ),
+                    "fix": "glob >= 14.0.6 (ve minimatch >= 11.0.10) sürümüne güncelleyin; dinamik cwd yollarında glob özel karakterlerini ({}) doğrulayın/kaçırın.",
+                    "analyzer": "npm_sca_advisory",
+                    "verified": True,
+                })
+
+    # 16) vue-i18n v-html="$t(...)" / sanitizeTranslatedHtml / escapeParameter: false Kontrolü (CVE-2026-144408 / CVE-2026-144406)
+    if low_path.endswith((".vue", ".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs")):
+        if re.search(r"""v-html\s*=\s*["'][^"']*(?:\$t|t)\s*\(|\bsanitizeTranslatedHtml\b|\bescapeParameter\s*:\s*false\b""", content):
+            if not re.search(r"""DOMPurify\.sanitize|vibeSetHTML|\.setHTML\s*\(""", content):
+                lines = content.splitlines()
+                line_no = next(
+                    (i for i, l in enumerate(lines, 1) if re.search(r"""v-html|\bsanitizeTranslatedHtml\b|escapeParameter""", l)),
+                    1,
+                )
+                findings.append({
+                    "rule_id": "SCA-ADV-041",
+                    "category": "Vue i18n & SSR XSS Güvenliği (CVE-2026-144408 / CVE-2026-144406)",
+                    "severity": "YÜKSEK",
+                    "cwe": "CWE-79",
+                    "cvss": 7.5,
+                    "title": "vue-i18n Güvensiz HTML/Çeviri Render veya escapeParameter Devre Dışı (CVE-2026-144408 / CVE-2026-144406)",
+                    "file": rel_path,
+                    "line": line_no,
+                    "match": lines[line_no - 1].strip()[:120] if lines else "vue-i18n v-html",
+                    "description": (
+                        "Vue i18n çeviri çıktısı doğrudan v-html ile DOM'a basılıyor, sanitizeTranslatedHtml'e tek başına güveniliyor "
+                        "veya escapeParameter: false ayarlanmış. Kapatılmamış attribute değerleri XSS (CVE-2026-144408) ve SSR parse bozulmasına (CVE-2026-144406) yol açar."
+                    ),
+                    "fix": "Çeviri metinlerini v-html yerine düz metin ({{ $t(...) }}) veya <i18n-t> bileşeniyle render edin; HTML zorunluysa DOMPurify >= 3.5.0 ile sterilize edin ve escapeParameter: true tutun.",
                     "analyzer": "npm_sca_advisory",
                     "verified": True,
                 })

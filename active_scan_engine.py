@@ -1074,6 +1074,9 @@ def test_hpp_and_cache_poisoning(client, base_url):
     # 6. Açık MCP Bridge & Boş Nesne ({}) Auth Bypass Kontrolleri (30 Kasım 2026 Radarı: CVE-2026-59726 & CVE-2026-133469)
     findings.extend(test_mcp_and_empty_object_auth(client, base_url))
 
+    # 7. WebSocket/Engine.IO & Vue SSR/i18n Probları (7 Aralık 2026 Radarı: CVE-2026-144306/303/302 & CVE-2026-144408/406)
+    findings.extend(test_ws_and_vue_i18n_probes(client, base_url))
+
     return findings
 
 
@@ -1297,6 +1300,57 @@ def test_mcp_and_empty_object_auth(client, base_url):
                     "fix": "Kimlik doğrulama middleware'inde katı string tip kontrolü (`typeof token === 'string' && token.length >= MIN_LEN` veya Zod/Valibot şema doğrulaması) uygulayın.",
                 })
                 break
+
+    return findings
+
+
+def test_ws_and_vue_i18n_probes(client, base_url):
+    """
+    7 Aralık 2026 Upstream Radarı DAST Kontrolleri (güvenli / non-destructive):
+    1. Socket.IO / Engine.IO & WebSocket yükseltme yüzeyi parmak izi (CVE-2026-144306, CVE-2026-144303, CVE-2026-144302)
+    2. Vue SSR / vue-i18n kapatılmamış attribute & parametre yansıma kontrolü (CVE-2026-144408, CVE-2026-144406)
+    """
+    findings = []
+    parsed = urllib.parse.urlparse(base_url)
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+
+    # 1) Engine.IO / Socket.IO polling handshake parmak izi (salt-okunur GET, flood/crash yok)
+    eio_probe = f"{origin}/socket.io/?EIO=4&transport=polling"
+    eio_resp = client.get(eio_probe)
+    eio_body = (eio_resp.get("body") or "")[:1000]
+    if (eio_resp.get("status") or 0) == 200 and '"sid"' in eio_body and '"upgrades"' in eio_body:
+        findings.append({
+            "test": "WebSocket & Vue i18n Probe",
+            "severity": "ORTA",
+            "title": "Açık Engine.IO / Socket.IO El Sıkışma Yüzeyi — Bellek DoS Sürüm Doğrulaması Gerekli (CVE-2026-144306 / CVE-2026-144303)",
+            "url": eio_probe,
+            "param": "EIO=4&transport=polling",
+            "payload": "/socket.io/?EIO=4&transport=polling",
+            "evidence": f"GET /socket.io/?EIO=4&transport=polling kimlik doğrulamasız HTTP 200 handshake döndürdü: {eio_body[:150]}",
+            "cwe": "CWE-400",
+            "fix": "engine.io >= 6.6.13 ve websocket-driver >= 0.8.3 sürümlerine yükseltin; maxHttpBufferSize ile bağlantı/hız kotalarını sıkılaştırın.",
+        })
+
+    # 2) Vue SSR / vue-i18n kapatılmamış attribute kanarya probu (non-destructive)
+    canary = 'wzx"data-i18n-test=1'
+    q_sep = "&" if parsed.query else "?"
+    vue_probe = f"{base_url}{q_sep}locale={urllib.parse.quote(canary)}"
+    vue_resp = client.get(vue_probe)
+    vue_body = (vue_resp.get("body") or "")[:40000]
+    if (vue_resp.get("status") or 0) == 200 and canary in vue_body and any(
+        sig in vue_body for sig in ("__NUXT__", "data-v-", "vue-i18n", "data-server-rendered")
+    ):
+        findings.append({
+            "test": "WebSocket & Vue i18n Probe",
+            "severity": "YÜKSEK",
+            "title": "Vue SSR / vue-i18n Sayfasında Kaçırılmamış HTML Attribute Yansıması (CVE-2026-144408 / CVE-2026-144406)",
+            "url": vue_probe,
+            "param": "locale",
+            "payload": canary,
+            "evidence": "Vue SSR yanıtında kapatılmamış tırnak/attribute kanaryası kaçırılmadan HTML çıktısına yansıdı.",
+            "cwe": "CWE-79",
+            "fix": "vue-i18n içinde v-html kullanımını kaldırın, escapeParameter: true tutun ve zorunlu HTML çıktılarını DOMPurify >= 3.5.0 ile temizleyin.",
+        })
 
     return findings
 

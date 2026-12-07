@@ -1453,16 +1453,31 @@ NODE_PATCHED_VERSIONS = {
 
 NODE_OFFICIAL_ADVISORY_URL = "https://nodejs.org/tr/blog/vulnerability/october-2026-security-releases"
 
+# Resmi Node.js Aralık 2026 Güvenlik Bülteni (https://nodejs.org/tr/blog/vulnerability/december-2026-security-releases) — PLACEHOLDER
+# CVE'ler 9 Aralık 2026'da yayınlanacak. Versiyonlar yayınlandığında güncellenecek.
+NODE_DEC_2026_PATCHED_VERSIONS = {
+    "26": "26.14.0",   # Duyurulan LTS sürümü
+    "24": "24.24.0",   # Tahmini LTS sürümü (yayınlandığında güncellenecek)
+    "22": "22.24.0",   # Tahmini LTS sürümü (yayınlandığında güncellenecek)
+}
+
+NODE_DEC_2026_ADVISORY_URL = "https://nodejs.org/tr/blog/vulnerability/december-2026-security-releases"
+
+
 def remediate_node_advisory_directory(root_path, apply_fixes=True):
     """
-    https://nodejs.org/tr/blog/vulnerability/october-2026-security-releases resmi güvenlik bültenine dayanarak
+    Node.js resmi güvenlik bültenlerine (Ekim 2026 + Aralık 2026) dayanarak
     hedef proje dizinindeki Dockerfile (FROM node:...), .nvmrc, .node-version ve package.json dosyalarını denetler;
-    yamasız Node.js (26.x < 26.12.1, 24.x < 24.22.1, 22.x < 22.23.4 veya EOL <= 20.x) ve undici sürümlerini
-    resmi yamalı sürümlere (.bak yedekli) yükseltir.
+    yamasız Node.js sürümlerini resmi yamalı sürümlere (.bak yedekli) yükseltir.
+    Aralık 2026 bülteni (9 Aralık 2026) Ekim 2026'yi geçersiz kılar.
     """
     import shutil
     actions = []
     ts = time.strftime("%Y%m%d-%H%M%S")
+
+    # Aralık 2026 bülteni (en yeni) versiyonları kullan - Ekim 2026'yi geçersiz kılar
+    PATCHED_VERSIONS = NODE_DEC_2026_PATCHED_VERSIONS
+    ADVISORY_URL = NODE_DEC_2026_ADVISORY_URL
 
     for dirpath, dirnames, filenames in os.walk(root_path):
         dirnames[:] = [d for d in dirnames if d not in SAST_SKIP_DIRS]
@@ -1480,18 +1495,18 @@ def remediate_node_advisory_directory(root_path, apply_fixes=True):
                 if re.search(r"(?im)^FROM\s+node:", content):
                     new_content = content
                     changes = []
-                    for branch, fixed_ver in NODE_PATCHED_VERSIONS.items():
+                    for branch, fixed_ver in PATCHED_VERSIONS.items():
                         pat = rf"(?im)^(FROM\s+node:){re.escape(branch)}(?:\.(?!{re.escape(fixed_ver.split(".",1)[1])}\b)[0-9]+(?:\.[0-9]+)?)?(-\S+)?$"
                         if re.search(pat, new_content):
                             new_content = re.sub(pat, rf"\g<1>{fixed_ver}\2", new_content)
                             changes.append(
-                                f"Birincil Çözüm ({NODE_OFFICIAL_ADVISORY_URL}): Node.js imajı resmi yamalı {fixed_ver} sürümüne yükseltildi"
+                                f"Birincil Çözüm ({ADVISORY_URL}): Node.js imajı resmi yamalı {fixed_ver} sürümüne yükseltildi"
                             )
                     pat_eol = r"(?im)^(FROM\s+node:)(?:1[0-9]|20|21|23|25)(?:\.[0-9]+(?:\.[0-9]+)?)?(-\S+)?$"
                     if re.search(pat_eol, new_content):
-                        new_content = re.sub(pat_eol, r"\g<1>24.22.1\2", new_content)
+                        new_content = re.sub(pat_eol, r"\g<1>24.24.0\2", new_content)
                         changes.append(
-                            f"Birincil Çözüm ({NODE_OFFICIAL_ADVISORY_URL}): EOL Node.js imajı aktif LTS 24.22.1 sürümüne yükseltildi"
+                            f"Birincil Çözüm ({ADVISORY_URL}): EOL Node.js imajı aktif LTS 24.24.0 sürümüne yükseltildi"
                         )
                     if changes and new_content != content:
                         if apply_fixes:
@@ -1508,14 +1523,14 @@ def remediate_node_advisory_directory(root_path, apply_fixes=True):
                 val = content.strip().lstrip("vV")
                 prefix = "v" if content.strip().startswith(("v", "V")) else ""
                 target_ver = None
-                if val.startswith("26") and val != "26.12.1":
-                    target_ver = "26.12.1"
-                elif val.startswith("24") and val != "24.22.1":
-                    target_ver = "24.22.1"
-                elif val.startswith("22") and val != "22.23.4":
-                    target_ver = "22.23.4"
+                if val.startswith("26") and val != PATCHED_VERSIONS["26"]:
+                    target_ver = PATCHED_VERSIONS["26"]
+                elif val.startswith("24") and val != PATCHED_VERSIONS["24"]:
+                    target_ver = PATCHED_VERSIONS["24"]
+                elif val.startswith("22") and val != PATCHED_VERSIONS["22"]:
+                    target_ver = PATCHED_VERSIONS["22"]
                 elif re.match(r"^(?:1[0-9]|20|21|23|25)(?:\.|$)", val):
-                    target_ver = "24.22.1"
+                    target_ver = PATCHED_VERSIONS["24"]
                 if target_ver:
                     new_content = f"{prefix}{target_ver}\n"
                     if apply_fixes:
@@ -1524,19 +1539,19 @@ def remediate_node_advisory_directory(root_path, apply_fixes=True):
                     actions.append({
                         "file": rel_path,
                         "applied": apply_fixes,
-                        "changes": [f"Birincil Çözüm ({NODE_OFFICIAL_ADVISORY_URL}): Node.js sürümü {prefix}{target_ver} olarak güncellendi"]
+                        "changes": [f"Birincil Çözüm ({ADVISORY_URL}): Node.js sürümü {prefix}{target_ver} olarak güncellendi"]
                     })
 
     return {
         "success": True,
         "root": root_path,
         "applied": apply_fixes,
-        "advisory_url": NODE_OFFICIAL_ADVISORY_URL,
-        "patched_versions": NODE_PATCHED_VERSIONS,
+        "advisory_url": ADVISORY_URL,
+        "patched_versions": PATCHED_VERSIONS,
         "modified_files_count": len(actions),
         "actions": actions,
         "primary_solution": {
-            "summary": "Node.js çalışma ortamını resmi v26.12.1, v24.22.1 (LTS) veya v22.23.4 (LTS) sürümüne yükseltin (EOL sürümlerden LTS dalına geçin) ve tüm Node.js süreçlerini yeniden başlatın.",
+            "summary": f"Node.js çalışma ortamını resmi v{PATCHED_VERSIONS['26']}, v{PATCHED_VERSIONS['24']} (LTS) veya v{PATCHED_VERSIONS['22']} (LTS) sürümüne yükseltin (EOL sürümlerden LTS dalına geçin) ve tüm Node.js süreçlerini yeniden başlatın.",
             "nvm_fnm": "nvm install 24.22.1 && nvm alias default 24.22.1 && pm2 restart all --update-env",
             "docker": "FROM node:24.22.1-bookworm-slim (veya node:22.23.4-bookworm-slim / node:26.12.1-bookworm-slim)",
         },

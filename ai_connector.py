@@ -520,6 +520,52 @@ class AnthropicConnector(AIConnector):
             return "Error: %s" % str(e)
 
 
+def normalize_tool_schema_for_provider(tool_schema, provider="azure"):
+    """
+    usestrix/strix a515620 (PR #1913) uyarlaması:
+    Azure OpenAI ve benzeri sağlayıcılarda `strict: true` tool şema doğrulama hatalarını önlemek için
+    şemayı güvenli non-strict biçime normalize eder (validasyon runtime'da kod tarafında yapılır).
+    """
+    import copy
+    out = copy.deepcopy(tool_schema or {})
+    prov = (provider or "").strip().lower()
+    if prov in ("azure", "azure_openai", "azure-openai", "local", "ollama"):
+        if "strict" in out:
+            out["strict"] = False
+        fn = out.get("function")
+        if isinstance(fn, dict):
+            fn["strict"] = False
+            params = fn.get("parameters")
+            if isinstance(params, dict):
+                params.pop("additionalProperties", None)
+    return out
+
+
+def validate_tool_args_runtime(tool_schema, args):
+    """Non-strict tool şemaları için deterministik Python-tarafı runtime argüman doğrulayıcı."""
+    if not isinstance(args, dict):
+        return {"valid": False, "errors": ["Tool argümanları sözlük (dict) olmalıdır."]}
+    fn = (tool_schema or {}).get("function") if isinstance(tool_schema, dict) else {}
+    params = (fn or {}).get("parameters") or (tool_schema or {}).get("parameters") or {}
+    required = params.get("required") or []
+    props = params.get("properties") or {}
+    errors = []
+    type_map = {"string": str, "integer": int, "number": (int, float), "boolean": bool, "array": list, "object": dict}
+    for req_key in required:
+        if req_key not in args or args[req_key] is None:
+            errors.append(f"Zorunlu alan eksik: {req_key}")
+    for k, val in args.items():
+        if k in props and isinstance(props[k], dict):
+            expected_t = props[k].get("type")
+            py_t = type_map.get(expected_t)
+            if py_t and val is not None:
+                if expected_t == "integer" and isinstance(val, bool):
+                    errors.append(f"Alan '{k}' integer bekleniyor, bool geldi.")
+                elif not isinstance(val, py_t):
+                    errors.append(f"Alan '{k}' tipi geçersiz: {expected_t} bekleniyor.")
+    return {"valid": len(errors) == 0, "errors": errors}
+
+
 class AzureOpenAIConnector(AIConnector):
     """Azure OpenAI Service baglayicisi (chat completions).
 
@@ -533,6 +579,11 @@ class AzureOpenAIConnector(AIConnector):
         self.deployment = (deployment or "").strip()
         self.api_version = (api_version or "2024-10-21").strip()
         self.model = (model or self.deployment or "azure-openai").strip()
+
+    @staticmethod
+    def prepare_tool_schemas(tools):
+        """Azure OpenAI tool çağrıları için tüm şemaları non-strict biçime dönüştürür (Strix #1913)."""
+        return [normalize_tool_schema_for_provider(t, provider="azure") for t in (tools or [])]
 
     def _chat_impl(self, prompt, system_prompt="", json_mode=False):
         url = "%s/openai/deployments/%s/chat/completions?api-version=%s" % (

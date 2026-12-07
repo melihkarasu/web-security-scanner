@@ -288,6 +288,123 @@ class JsCveScannerTests(unittest.TestCase):
         self.assertIn("CVE-2026-59726", dast_titles)
         self.assertIn("CVE-2026-133469", dast_titles)
 
+    def test_dec07_2026_radar_updates(self):
+        import json, os, tempfile, strix_engine, active_scan_engine, ai_connector
+
+        # 1. RetireJS 6f15a3f DOMPurify (< 3.5.0) & Bootstrap 6.0.0-alpha.1 CDN checks
+        html_retire = (
+            '<script src="https://cdn.jsdelivr.net/npm/dompurify@3.4.18/dist/purify.min.js"></script>\n'
+            '<script src="https://cdn.jsdelivr.net/npm/bootstrap@6.0.0/dist/js/bootstrap.bundle.min.js"></script>'
+        )
+        f_ret = js_cve_scanner.scan_file_for_js_cves("index.html", html_retire, allow_network=False)
+        ret_blob = " ".join(f["title"] + " " + f.get("description", "") for f in f_ret)
+        self.assertIn("CVE-2026-144292", ret_blob)
+        self.assertIn("CVE-2026-141416", ret_blob)
+
+        # DOMPurify 3.5.0 should be clean
+        self.assertEqual(
+            js_cve_scanner.scan_file_for_js_cves(
+                "index.html",
+                '<script src="https://cdn.jsdelivr.net/npm/dompurify@3.5.0/dist/purify.min.js"></script>',
+                allow_network=False,
+            ),
+            [],
+        )
+
+        # 2. 6 new NPM advisories (SCA-ADV-035..040)
+        pkg_json = json.dumps({
+            "dependencies": {
+                "tar": "7.5.1",
+                "vue-i18n": "11.1.0",
+                "websocket-driver": "0.8.2",
+                "engine.io": "6.6.12",
+                "glob": "14.0.5",
+                "minimatch": "11.0.9",
+            }
+        })
+        findings = js_cve_scanner.scan_file_for_js_cves("package.json", pkg_json, allow_network=False)
+        rule_ids = {f["rule_id"] for f in findings}
+        for rid in ("SCA-ADV-035", "SCA-ADV-036", "SCA-ADV-037", "SCA-ADV-038", "SCA-ADV-039", "SCA-ADV-040"):
+            self.assertIn(rid, rule_ids)
+
+        pkg_patched = json.dumps({
+            "dependencies": {
+                "tar": "8.0.0",
+                "websocket-driver": "0.8.3",
+                "engine.io": "6.6.13",
+                "glob": "14.0.6",
+                "minimatch": "11.0.10",
+            }
+        })
+        self.assertEqual(js_cve_scanner.scan_file_for_js_cves("package.json", pkg_patched, allow_network=False), [])
+
+        # 3. Code-level SAST checks (SCA-ADV-041..043)
+        f_vue = js_cve_scanner.scan_file_for_js_cves(
+            "src/Banner.vue", '<template><div v-html="$t(\'welcome.html\')"></div></template>', allow_network=False
+        )
+        self.assertTrue(any(f["rule_id"] == "SCA-ADV-041" for f in f_vue))
+
+        f_tar = js_cve_scanner.scan_file_for_js_cves(
+            "src/upload.ts", 'import tar from "tar"; export const unpack = (f) => tar.extract({ file: f });', allow_network=False
+        )
+        self.assertTrue(any(f["rule_id"] == "SCA-ADV-042" for f in f_tar))
+
+        f_glob = js_cve_scanner.scan_file_for_js_cves(
+            "src/files.ts", 'export const list = (dir) => glob("**/*", { cwd: dir, ignore: [".env"] });', allow_network=False
+        )
+        self.assertTrue(any(f["rule_id"] == "SCA-ADV-043" for f in f_glob))
+
+        # 4. Azure OpenAI non-strict tool schema & runtime validation (Strix a515620)
+        strict_tool = {
+            "type": "function",
+            "function": {
+                "name": "probe_url",
+                "strict": True,
+                "parameters": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {"url": {"type": "string"}, "retries": {"type": "integer"}},
+                    "required": ["url"],
+                },
+            },
+        }
+        azure_tools = ai_connector.AzureOpenAIConnector.prepare_tool_schemas([strict_tool])
+        self.assertFalse(azure_tools[0]["function"]["strict"])
+        self.assertNotIn("additionalProperties", azure_tools[0]["function"]["parameters"])
+        self.assertTrue(ai_connector.validate_tool_args_runtime(azure_tools[0], {"url": "https://a.test", "retries": 2})["valid"])
+        self.assertFalse(ai_connector.validate_tool_args_runtime(azure_tools[0], {"retries": True})["valid"])
+
+        # 5. ScopedTestResourceTracker factory reset of ONLY test-created files (PentAGI bfe9bf1)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            preexisting = os.path.join(tmpdir, "keep.txt")
+            created = os.path.join(tmpdir, "temp_probe.txt")
+            with open(preexisting, "w") as f:
+                f.write("keep")
+            with open(created, "w") as f:
+                f.write("temp")
+            tracker = strix_engine.ScopedTestResourceTracker(tmpdir)
+            tracker.track_path(created)
+            with self.assertRaises(ValueError):
+                tracker.track_path("/etc/passwd")
+            res = tracker.reset_created()
+            self.assertTrue(res["clean"])
+            self.assertFalse(os.path.exists(created))
+            self.assertTrue(os.path.exists(preexisting))
+
+        # 6. DAST WebSocket/Engine.IO & Vue SSR/i18n probes
+        class MockWsVueClient:
+            def get(self, url, headers=None):
+                if "/socket.io/" in url:
+                    return {"status": 200, "headers": {}, "body": '0{"sid":"abc123","upgrades":["websocket"]}'}
+                if "locale=" in url:
+                    return {"status": 200, "headers": {}, "body": '<div data-server-rendered="true">wzx"data-i18n-test=1</div>'}
+                return {"status": 404, "headers": {}, "body": ""}
+
+        dast_f = active_scan_engine.test_ws_and_vue_i18n_probes(MockWsVueClient(), "http://localhost:3000/")
+        dast_titles = " ".join(f["title"] for f in dast_f)
+        self.assertIn("CVE-2026-144306", dast_titles)
+        self.assertIn("CVE-2026-144408", dast_titles)
+
 
 if __name__ == "__main__":
     unittest.main()
