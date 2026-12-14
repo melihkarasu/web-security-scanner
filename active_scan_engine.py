@@ -1077,6 +1077,10 @@ def test_hpp_and_cache_poisoning(client, base_url):
     # 7. WebSocket/Engine.IO & Vue SSR/i18n Probları (7 Aralık 2026 Radarı: CVE-2026-144306/303/302 & CVE-2026-144408/406)
     findings.extend(test_ws_and_vue_i18n_probes(client, base_url))
 
+    # 8. DNS Rebinding / Anonim Deployment Anahtarı ve OTP Rate-Limit Kontrolleri (14 Aralık 2026 Radarı)
+    findings.extend(test_dev_server_dns_rebinding(client, base_url))
+    findings.extend(test_verification_code_rate_limit(client, base_url))
+
     return findings
 
 
@@ -1352,6 +1356,84 @@ def test_ws_and_vue_i18n_probes(client, base_url):
             "fix": "vue-i18n içinde v-html kullanımını kaldırın, escapeParameter: true tutun ve zorunlu HTML çıktılarını DOMPurify >= 3.5.0 ile temizleyin.",
         })
 
+    return findings
+
+
+def test_dev_server_dns_rebinding(client, base_url):
+    """14 Aralık 2026 Radarı — convex GHSA-qw8j-4xj7-6f28 / GHSA-p8mc-r577-q897 için salt-okunur Host/Origin kontrolü."""
+    findings = []
+    base_resp = client.get(base_url)
+    if base_resp.get("error"):
+        return findings
+    evil_host = "rebind-wss.invalid"
+    evil_origin = "https://rebind-wss.invalid"
+    resp = client.get(base_url, headers={"Host": evil_host, "Origin": evil_origin})
+    if resp.get("error"):
+        return findings
+    status = resp.get("status") or 0
+    body = (resp.get("body") or "")[:30000]
+    low_body = body.lower()
+    headers = {str(k).lower(): str(v).lower() for k, v in (resp.get("headers") or {}).items()}
+    base_status = base_resp.get("status") or 0
+    dev_markers = ("convex", "deployment key", "anonymous deployment", "local deployment", "dev server", "anonymous mode")
+    has_dev_marker = any(m in low_body for m in dev_markers)
+    has_sensitive_json = any(m in low_body for m in ('"deploymentkey"', '"deployment_key"', '"adminkey"', '"anonymouskey"'))
+    cors_wildcard = headers.get("access-control-allow-origin") == "*" or evil_origin in headers.get("access-control-allow-origin", "")
+    if status == 200 and (has_dev_marker or has_sensitive_json) and (base_status >= 400 or has_sensitive_json or cors_wildcard):
+        findings.append({
+            "test": "Dev Server DNS Rebinding & Key Exposure",
+            "severity": "KRİTİK" if has_sensitive_json and cors_wildcard else "YÜKSEK",
+            "title": "Geliştirici Servisi Host/Origin Doğrulaması Yapmıyor — DNS Rebinding RCE / Anonim Anahtar Sızıntısı Riski (GHSA-qw8j-4xj7-6f28 / GHSA-p8mc-r577-q897)",
+            "url": base_url,
+            "param": "Host / Origin",
+            "payload": f"Host: {evil_host}; Origin: {evil_origin}",
+            "evidence": f"Keyfi Host/Origin ile geliştirici/anonim dağıtım yanıtı HTTP {status} döndürdü; CORS wildcard={cors_wildcard}; hassas anahtar göstergesi={has_sensitive_json}.",
+            "cwe": "CWE-350",
+            "fix": "Yerel geliştirme ve anonim dağıtım servislerinde Host ve Origin için katı allowlist uygulayın, deployment anahtarlarını cross-origin isteklere açmayın ve convex >= 1.48.0 kullanın.",
+        })
+    return findings
+
+
+def test_verification_code_rate_limit(client, base_url):
+    """
+    @convex-dev/auth GHSA-hmvv-g278-4x95 için OTP/doğrulama uç noktalarında rate-limit sinyali denetimi.
+    Sadece tek geçersiz kanarya kodu kullanılır; brute-force, kullanıcı numarası veya gerçek kod denenmez.
+    """
+    findings = []
+    if not hasattr(client, "request"):
+        return findings
+    parsed = urllib.parse.urlparse(base_url)
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    payload = json.dumps({"code": "000000", "token": "wss-invalid-verification-canary"})
+    endpoints = ("/api/auth/verify-code", "/api/auth/verify", "/api/verify-email", "/verify-code")
+    for ep in endpoints:
+        probe = f"{origin}{ep}"
+        resp = client.request(probe, method="POST", headers={"Content-Type": "application/json"}, data=payload.encode("utf-8"))
+        status = resp.get("status") or 0
+        if status in (0, 404, 405):
+            continue
+        body = (resp.get("body") or "")[:3000].lower()
+        headers = {str(k).lower(): str(v).lower() for k, v in (resp.get("headers") or {}).items()}
+        has_throttle = (
+            status in (423, 429)
+            or any(k in headers for k in ("retry-after", "x-ratelimit-limit", "x-ratelimit-remaining", "ratelimit-limit"))
+            or any(k in body for k in ("captcha", "too many", "rate limit", "locked", "try again later", "deneme sınırı"))
+        )
+        looks_like_verification = any(k in body for k in ("code", "verification", "otp", "token", "invalid", "expired", "doğrulama"))
+        if status in (200, 400, 401, 403, 422) and looks_like_verification and not has_throttle:
+            findings.append({
+                "test": "Verification Code Rate-Limit Check",
+                "severity": "ORTA",
+                "title": "Doğrulama Kodu Uç Noktasında Rate-Limit / Kilitleme Sinyali Tespit Edilemedi — Brute-Force Doğrulaması Gerekli (GHSA-hmvv-g278-4x95)",
+                "url": probe,
+                "param": "code",
+                "payload": "Tek geçersiz kanarya kodu (brute-force yapılmadı)",
+                "evidence": f"POST {ep} geçersiz kod yanıtı HTTP {status}; 429/Retry-After/rate-limit veya CAPTCHA/lockout göstergesi yok. Bu bulgu eksikliğin kesin kanıtı değil, manuel doğrulama gerektirir.",
+                "cwe": "CWE-307",
+                "fix": "Doğrulama kodlarında IP+hesap bazlı rate-limit, 3-5 hatalı deneme sonrası kilitleme, kısa ömürlü tek kullanımlık kod ve CAPTCHA uygulayın; @convex-dev/auth >= 0.0.98 kullanın.",
+                "verdict": "needs_validation",
+            })
+            break
     return findings
 
 

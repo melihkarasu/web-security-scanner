@@ -406,5 +406,79 @@ class JsCveScannerTests(unittest.TestCase):
         self.assertIn("CVE-2026-144408", dast_titles)
 
 
+    def test_dec14_2026_radar_updates(self):
+        import json, os, subprocess, strix_engine, active_scan_engine
+
+        # 1. 14 Aralık NPM bültenleri (SCA-ADV-044..048)
+        pkg_json = json.dumps({
+            "dependencies": {
+                "@convex-dev/auth": "0.0.97",
+                "convex": "1.47.0",
+                "@wbce-d9/api": "12.9.0",
+                "convex-helpers": "0.1.131",
+                "protobufjs": "8.2.0",
+            }
+        })
+        findings = js_cve_scanner.scan_file_for_js_cves("package.json", pkg_json, allow_network=False)
+        ids = {f["rule_id"] for f in findings}
+        for rid in ("SCA-ADV-044", "SCA-ADV-045", "SCA-ADV-046", "SCA-ADV-047", "SCA-ADV-048"):
+            self.assertIn(rid, ids)
+        for pkg, ver in (("@convex-dev/auth", "0.0.98"), ("convex", "1.48.0"), ("@wbce-d9/api", "12.9.2"), ("convex-helpers", "0.1.132"), ("protobufjs", "8.8.0")):
+            patched = json.dumps({"dependencies": {pkg: ver}})
+            self.assertEqual(js_cve_scanner.scan_file_for_js_cves("package.json", patched, allow_network=False), [])
+        # protobufjs v7 için özel yama sürümü (7.6.6) false-positive üretmemeli
+        self.assertEqual(js_cve_scanner.scan_file_for_js_cves("package.json", json.dumps({"dependencies": {"protobufjs": "7.6.6"}}), allow_network=False), [])
+
+        # RetireJS 4325385 protobufjs CDN imzası
+        html = '<script src="https://cdn.jsdelivr.net/npm/protobufjs@8.2.0/dist/protobuf.min.js"></script>'
+        f_proto = js_cve_scanner.scan_file_for_js_cves("index.html", html, allow_network=False)
+        self.assertTrue(any("CVE-2026-137192" in f.get("description", "") or "CVE-2026-137192" in f["title"] for f in f_proto))
+
+        # 2. Prototype pollution deep query & template path traversal SAST
+        f_deep = js_cve_scanner.scan_file_for_js_cves(
+            "src/query.js", 'const q = qs.parse(req.query.deep); const merged = Object.assign({}, q);', allow_network=False
+        )
+        self.assertTrue(any(f["rule_id"] == "SCA-ADV-049" for f in f_deep))
+        f_tpl = js_cve_scanner.scan_file_for_js_cves(
+            "src/mail.js", 'const p = path.join(templateRoot, req.query.template); return ejs.renderFile(p);', allow_network=False
+        )
+        self.assertTrue(any(f["rule_id"] == "SCA-ADV-050" for f in f_tpl))
+
+        # 3. Node OpenVEX 451e6e3 şema ve sürüm eşleştirmesi
+        vex_doc = {
+            "timestamp": "2026-12-09T13:44:29Z",
+            "statements": [{
+                "vulnerability": {"@id": "https://www.cve.org/CVERecord?id=CVE-2015-3193", "name": "CVE-2015-3193"},
+                "products": [{"@id": "pkg:generic/nodejs/node@v5.1.1"}],
+                "status": "fixed",
+            }],
+        }
+        vex = js_cve_scanner.evaluate_node_openvex("cve-2015-3193", "5.1.1", document=vex_doc)
+        self.assertEqual(vex["matches"][0]["status"], "fixed")
+        self.assertEqual(vex["sync_commit"], "451e6e3")
+        self.assertEqual(js_cve_scanner.evaluate_node_openvex("cve-2015-3193", "6.0.0", document=vex_doc)["matches"], [])
+
+        # 4. Strix 6fd105f: yalnızca sahip olunan alt süreç ağacını sonlandır ve topla
+        proc = subprocess.Popen(["/bin/sh", "-c", "sleep 30"], start_new_session=True)
+        result = strix_engine.terminate_owned_process_tree(proc, grace_seconds=0.1)
+        self.assertTrue(result["terminated"])
+        self.assertIsNotNone(proc.returncode)
+
+        # 5. DAST DNS Rebinding + OTP rate-limit sinyali
+        class MockDec14Client:
+            def get(self, url, headers=None):
+                h = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
+                if h.get("host") == "rebind-wss.invalid":
+                    return {"status": 200, "headers": {"Access-Control-Allow-Origin": "https://rebind-wss.invalid"}, "body": '{"anonymousDeployment":true,"deployment_key":"abc"}'}
+                return {"status": 403, "headers": {}, "body": "forbidden"}
+            def request(self, url, method="POST", headers=None, data=None, timeout=10):
+                return {"status": 401, "headers": {}, "body": '{"error":"invalid verification code"}'}
+
+        dns_f = active_scan_engine.test_dev_server_dns_rebinding(MockDec14Client(), "http://127.0.0.1:3210")
+        self.assertTrue(any("GHSA-qw8j-4xj7-6f28" in f["title"] for f in dns_f))
+        otp_f = active_scan_engine.test_verification_code_rate_limit(MockDec14Client(), "http://127.0.0.1:3210")
+        self.assertTrue(any(f.get("verdict") == "needs_validation" for f in otp_f))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -705,6 +705,50 @@ def extract_run_artifacts(run_dir):
     }
 
 
+def terminate_owned_process_tree(proc, grace_seconds=3.0):
+    """
+    Strix 6fd105f uyarlaması: Yalnızca WSS/Strix'in kendi başlattığı alt süreç ağacını sonlandırır.
+    Paylaşımlı sunuculara veya komut adına göre global pkill uygulanmaz; SIGTERM sonrası gerekiyorsa
+    aynı sahipli process group'a SIGKILL gönderilir ve süreç wait() ile toplanır.
+    """
+    if proc is None:
+        return {"success": True, "status": "not_started", "terminated": False}
+    if proc.poll() is not None:
+        return {"success": True, "status": "already_exited", "exit_code": proc.returncode, "terminated": False}
+
+    try:
+        pgid = os.getpgid(proc.pid)
+    except Exception:
+        pgid = None
+
+    def _signal(sig):
+        # Sadece bizim start_new_session ile oluşturduğumuz process group varsa grup sinyali gönder.
+        if pgid == proc.pid:
+            os.killpg(pgid, sig)
+        else:
+            # Paylaşımlı grup varsa yalnızca sahip olduğumuz ana sürece dokun.
+            if sig == signal.SIGTERM:
+                proc.terminate()
+            else:
+                proc.kill()
+
+    try:
+        _signal(signal.SIGTERM)
+    except ProcessLookupError:
+        return {"success": True, "status": "already_exited", "terminated": False}
+
+    try:
+        proc.wait(timeout=max(0.1, float(grace_seconds)))
+        return {"success": True, "status": "terminated_gracefully", "exit_code": proc.returncode, "terminated": True}
+    except subprocess.TimeoutExpired:
+        try:
+            _signal(signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait(timeout=2)
+        return {"success": True, "status": "killed_after_grace", "exit_code": proc.returncode, "terminated": True}
+
+
 class StrixScan:
     """Tek bir Strix tarama sürecini ve çıktılarını yönetir."""
 
@@ -807,15 +851,11 @@ class StrixScan:
         }
 
     def cancel(self):
-        if self.proc and self.proc.poll() is None:
-            try:
-                os.killpg(os.getpgid(self.proc.pid), signal.SIGTERM)
-            except Exception:
-                try:
-                    self.proc.terminate()
-                except Exception:
-                    pass
-        return {"success": True, "scan_id": self.scan_id}
+        result = terminate_owned_process_tree(self.proc)
+        self.finished = True
+        self.exit_code = self.proc.returncode if self.proc else self.exit_code
+        result["scan_id"] = self.scan_id
+        return result
 
 
 class StrixManager:

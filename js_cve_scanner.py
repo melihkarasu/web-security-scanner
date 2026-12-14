@@ -21,11 +21,14 @@ import urllib.request
 
 RETIREJS_URL = "https://raw.githubusercontent.com/RetireJS/retire.js/master/repository/jsrepository-v4.json"
 NODEJS_SEC_WG_URL = "https://raw.githubusercontent.com/nodejs/security-wg/main/vuln/core/index.json"
+NODE_OPENVEX_URL = "https://raw.githubusercontent.com/nodejs/security-wg/main/tools/vex/node.openvex.json"
+NODE_OPENVEX_SYNC_COMMIT = "451e6e3"
 FEED_TTL_SECONDS = 12 * 3600
 
 _FEED_LOCK = threading.Lock()
 _RETIRE_CACHE = {"at": 0.0, "data": None}
 _NODE_WG_CACHE = {"at": 0.0, "data": None}
+_NODE_OPENVEX_CACHE = {"at": 0.0, "data": None}
 
 # Çevrimdışı / hızlı deterministik taban (Retire.js + GHSA npm resmi bültenlerinden derlenmiş)
 BASELINE_JS_VULNS = {
@@ -114,6 +117,14 @@ BASELINE_JS_VULNS = {
          "cves": ["CVE-2023-4316"],
          "summary": "zod < 3.22.3 karmaşık şema/e-posta doğrulamalarında kaynak tüketimi (DoS) riski; RetireJS standartlarıyla uyumlu olarak güncel yama sürümünde tutulmalıdır"},
     ],
+    "protobufjs": [
+        {"below": "7.6.6", "patched": "7.6.6", "severity": "ORTA", "cwe": "CWE-674", "cvss": 5.3,
+         "cves": ["CVE-2026-137193", "CVE-2026-137194", "GHSA-85hq-9rm8-3w8q", "GHSA-vr58-973w-rrxh"],
+         "summary": "protobufjs 7.x < 7.6.6 malformed protobuf sınır ayrıştırma ve Any.fromObject sınırsız özyineleme zafiyetleri (RetireJS 4325385)"},
+        {"at_or_above": "8.0.0", "below": "8.8.0", "patched": "8.8.0", "severity": "ORTA", "cwe": "CWE-400", "cvss": 5.3,
+         "cves": ["CVE-2026-137192", "CVE-2026-137193", "CVE-2026-137194", "GHSA-v773-3wx6-qc35"],
+         "summary": "protobufjs 8.x < 8.8.0 oversized integer literal DoS, malformed protobuf sınır ayrıştırma ve Any.fromObject sınırsız özyineleme zafiyetleri (RetireJS 4325385)"},
+    ],
     "i18next": [
         {"below": "26.3.4", "patched": "26.3.4", "severity": "ORTA", "cwe": "CWE-1321", "cvss": 5.3,
          "cves": ["CVE-2026-63402", "GHSA-6jcc-5g8w-32mx"],
@@ -146,6 +157,7 @@ LIB_EXTRACT_PATTERNS = [
     ("zod", re.compile(r"\bzod(?:\.min)?(?:[.-]|@|/)v?(\d+\.\d+\.\d+)", re.I)),
     ("i18next", re.compile(r"\bi18next(?:\.min)?(?:[.-]|@|/)v?(\d+\.\d+\.\d+)", re.I)),
     ("@waline/client", re.compile(r"@waline/client(?:@|/)v?(\d+\.\d+\.\d+)", re.I)),
+    ("protobufjs", re.compile(r"protobufjs(?:\.min)?(?:[.-]|@|/)v?(\d+\.\d+\.\d+)", re.I)),
 ]
 
 BANNER_PATTERNS = [
@@ -155,6 +167,7 @@ BANNER_PATTERNS = [
     ("lodash", re.compile(r"lodash\s+(\d+\.\d+\.\d+)|VERSION\s*=\s*['\"](\d+\.\d+\.\d+)['\"].*lodash", re.I)),
     ("i18next", re.compile(r"i18next\s+v?(\d+\.\d+\.\d+)", re.I)),
     ("@waline/client", re.compile(r"@waline/client\s+v?(\d+\.\d+\.\d+)", re.I)),
+    ("protobufjs", re.compile(r"protobuf(?:\.js|js)\s+v?(\d+\.\d+\.\d+)", re.I)),
     ("moment", re.compile(r"moment\.js[\s\S]{0,120}?version\s*:\s*(\d+\.\d+\.\d+)", re.I)),
     ("dompurify", re.compile(r"DOMPurify\s+(\d+\.\d+\.\d+)", re.I)),
     ("handlebars", re.compile(r"handlebars\s+v(\d+\.\d+\.\d+)", re.I)),
@@ -206,6 +219,62 @@ def fetch_retirejs_db(allow_network=True):
         return _RETIRE_CACHE["data"]
     except Exception:
         return {}
+
+
+def fetch_node_openvex(allow_network=True):
+    """Node.js Security WG OpenVEX (tools/vex/node.openvex.json) belgesini önbellekli getirir."""
+    if not allow_network or os.environ.get("WSS_NO_NETWORK_FEEDS") == "1":
+        return {}
+    now = time.time()
+    with _FEED_LOCK:
+        if _NODE_OPENVEX_CACHE["data"] is not None and now - _NODE_OPENVEX_CACHE["at"] < FEED_TTL_SECONDS:
+            return _NODE_OPENVEX_CACHE["data"]
+    try:
+        req = urllib.request.Request(NODE_OPENVEX_URL, headers={"User-Agent": "WebSecurityScanner-OpenVEX/1.0"})
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        with _FEED_LOCK:
+            _NODE_OPENVEX_CACHE["at"] = now
+            _NODE_OPENVEX_CACHE["data"] = data if isinstance(data, dict) else {}
+        return _NODE_OPENVEX_CACHE["data"]
+    except Exception:
+        return {}
+
+
+def evaluate_node_openvex(cve_id, node_version, allow_network=False, document=None):
+    """
+    Node.js Security WG 451e6e3 OpenVEX eşlemesi:
+    Verilen CVE ve Node.js sürümü için fixed/not_fixed/affected/under_investigation durumlarını döndürür.
+    OpenVEX ürün kimliklerindeki pkg:generic/nodejs/node@v<version> alanlarıyla eşleştirir.
+    """
+    doc = document if isinstance(document, dict) else fetch_node_openvex(allow_network=allow_network)
+    wanted_cve = str(cve_id or "").upper()
+    ver = str(node_version or "").strip().lstrip("vV")
+    matches = []
+    for stmt in doc.get("statements") or []:
+        vuln = stmt.get("vulnerability") or {}
+        if wanted_cve not in (str(vuln.get("name") or "").upper(), str(vuln.get("@id") or "").upper()):
+            continue
+        for prod in stmt.get("products") or []:
+            pid = str((prod or {}).get("@id") or "")
+            if "pkg:generic/nodejs/node@" not in pid:
+                continue
+            prod_ver = pid.rsplit("@v", 1)[-1].lstrip("vV")
+            if prod_ver == ver:
+                matches.append({
+                    "cve": vuln.get("name") or wanted_cve,
+                    "product": pid,
+                    "status": stmt.get("status") or "unknown",
+                    "action_statement": stmt.get("action_statement") or stmt.get("actionStatement") or "",
+                })
+    return {
+        "cve": wanted_cve,
+        "node_version": ver,
+        "matches": matches,
+        "source": NODE_OPENVEX_URL,
+        "sync_commit": NODE_OPENVEX_SYNC_COMMIT,
+        "document_timestamp": doc.get("timestamp"),
+    }
 
 
 def evaluate_js_library(lib, version, allow_network=False):
@@ -912,6 +981,75 @@ NPM_SCA_PACKAGE_RULES = {
             "ağırlıklarının atlatılması zafiyeti."
         ),
     },
+    # --- 14 Aralık 2026 Upstream Güvenlik Radarı NPM CVE Bültenleri ---
+    "@convex-dev/auth": {
+        "rule_id": "SCA-ADV-044",
+        "below": "0.0.98",
+        "patched": "0.0.98",
+        "severity": "KRİTİK",
+        "cwe": "CWE-307",
+        "cvss": 9.8,
+        "cves": ["GHSA-hmvv-g278-4x95"],
+        "summary": (
+            "@convex-dev/auth < 0.0.98 sürümlerinde e-posta/SMS doğrulama kodlarında rate-limit ve deneme "
+            "sınırı eksikliği nedeniyle brute-force ile hesap ele geçirme zafiyeti."
+        ),
+    },
+    "convex": {
+        "rule_id": "SCA-ADV-045",
+        "below": "1.48.0",
+        "patched": "1.48.0",
+        "severity": "YÜKSEK",
+        "cwe": "CWE-350",
+        "cvss": 8.8,
+        "cves": ["GHSA-qw8j-4xj7-6f28", "GHSA-p8mc-r577-q897"],
+        "summary": (
+            "convex < 1.48.0 sürümlerinde geliştirici makinesindeki yerel servisin Host başlığı doğrulaması "
+            "olmaması nedeniyle DNS rebinding ile RCE (GHSA-qw8j-4xj7-6f28); < 1.41.0 sürümlerinde anonim "
+            "deployment anahtarlarının cross-origin sızıntısıyla kod çalıştırma (GHSA-p8mc-r577-q897) zafiyetleri."
+        ),
+    },
+    "@wbce-d9/api": {
+        "rule_id": "SCA-ADV-046",
+        "below": "12.9.2",
+        "patched": "12.9.2",
+        "severity": "YÜKSEK",
+        "cwe": "CWE-1321",
+        "cvss": 7.5,
+        "cves": ["GHSA-3422-566c-6jgv", "GHSA-mf59-3w52-vvfv", "GHSA-j4r8-p2w5-vqg7", "GHSA-xgcf-vwwf-555c"],
+        "summary": (
+            "@wbce-d9/api < 12.9.2 sürümlerinde deep sorgu parametresinde prototype pollution DoS, e-posta "
+            "şablonunda path traversal, update/delete filtrelerinde yetkisiz veri varlığı oracle sızıntısı ve "
+            "GraphQL field duplication DoS zafiyetleri."
+        ),
+    },
+    "convex-helpers": {
+        "rule_id": "SCA-ADV-047",
+        "below": "0.1.132",
+        "patched": "0.1.132",
+        "severity": "ORTA",
+        "cwe": "CWE-862",
+        "cvss": 5.3,
+        "cves": ["GHSA-wpxp-gqx6-4p5w"],
+        "summary": (
+            "convex-helpers < 0.1.132 sürümlerinde sadece ID içeren veritabanı sorgularında default-deny RLS "
+            "kurallarının atlatılması zafiyeti."
+        ),
+    },
+    "protobufjs": {
+        "rule_id": "SCA-ADV-048",
+        "below": "8.8.0",
+        "patched": "7.6.6 / 8.8.0",
+        "patched_by_major": {"7": "7.6.6", "8": "8.8.0"},
+        "severity": "ORTA",
+        "cwe": "CWE-674",
+        "cvss": 5.3,
+        "cves": ["CVE-2026-137192", "CVE-2026-137193", "CVE-2026-137194"],
+        "summary": (
+            "protobufjs < 7.6.6 / 8.8.0 sürümlerinde malformed protobuf sınır ayrıştırma, Any.fromObject "
+            "sınırsız özyineleme ve oversized integer literal kaynaklı DoS zafiyetleri (RetireJS 4325385)."
+        ),
+    },
 }
 
 UNBOUNDED_PINNING_CALL_RE = re.compile(
@@ -993,6 +1131,10 @@ def scan_npm_sca_advisories_in_file(rel_path, content):
         for pkg_name, raw_v, line_no, match_str in _extract_npm_manifest_versions(base_name, content):
             rule = NPM_SCA_PACKAGE_RULES.get(pkg_name)
             if not rule:
+                continue
+            patched_by_major = rule.get("patched_by_major") or {}
+            major = str(raw_v).lstrip("^~>=<vV ").split(".", 1)[0]
+            if major in patched_by_major and not _ver_lt(raw_v, patched_by_major[major]):
                 continue
             if _ver_lt(raw_v, rule["below"]):
                 dedup_key = (pkg_name, raw_v)
@@ -1387,6 +1529,58 @@ def scan_npm_sca_advisories_in_file(rel_path, content):
                     "analyzer": "npm_sca_advisory",
                     "verified": True,
                 })
+
+    # 16) vue-i18n v-html="$t(...)" / sanitizeTranslatedHtml / escapeParameter: false Kontrolü (CVE-2026-144408 / CVE-2026-144406)
+    if low_path.endswith((".vue", ".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs")):
+        # 17) deep/filter/sort sorgularında prototype pollution koruması eksikliği (GHSA-3422-566c-6jgv)
+        if re.search(r"""\b(?:deep|filter|sort)\b""", content) and re.search(
+            r"""(?:qs\.parse|querystring\.parse|Object\.assign|\.merge\s*\(|\.deepMerge\s*\(|\[\s*["']__proto__["']\s*\])""", content
+        ) and not re.search(r"""__proto__|prototype|constructor|Object\.create\s*\(\s*null\s*\)|Object\.hasOwn""", content):
+            lines = content.splitlines()
+            line_no = next((i for i, l in enumerate(lines, 1) if re.search(r"deep|filter|sort|qs\.parse|\.merge", l, re.I)), 1)
+            findings.append({
+                "rule_id": "SCA-ADV-049",
+                "category": "Sorgu Çözümleme & Prototype Pollution (GHSA-3422-566c-6jgv)",
+                "severity": "YÜKSEK",
+                "cwe": "CWE-1321",
+                "cvss": 7.5,
+                "title": "deep/filter/sort Sorgu Çözümlemede Prototype Pollution Anahtar Koruması Eksik (GHSA-3422-566c-6jgv)",
+                "file": rel_path,
+                "line": line_no,
+                "match": lines[line_no - 1].strip()[:120] if lines else "deep query merge",
+                "description": (
+                    "deep/filter/sort parametreleri nesneye dönüştürülürken __proto__, prototype ve constructor "
+                    "anahtarları reddedilmiyor; kimlik doğrulamasız kalıcı prototype pollution DoS riski oluşur."
+                ),
+                "fix": "Sorgu parametrelerini Object.create(null) haritalarına alın, tüm recursive merge işlemlerinde Object.hasOwn() ve yasak anahtar kontrolü uygulayın ve @wbce-d9/api >= 12.9.2 kullanın.",
+                "analyzer": "npm_sca_advisory",
+                "verified": True,
+            })
+
+        # 18) Şablon adı ile dinamik dosya yolu/render (GHSA-mf59-3w52-vvfv Template Path Traversal)
+        if re.search(r"""(?:nodemailer|handlebars|ejs|template)""", content, re.I) and re.search(
+            r"""(?:path\.join|path\.resolve|renderFile|renderTemplate|compileTemplate)\s*\([^;\n]*(?:templateName|template|name|req\.)""", content, re.I
+        ) and not re.search(r"""path\.basename|ALLOWED_TEMPLATES|TEMPLATE_ALLOWLIST|startsWith\s*\(\s*path\.resolve""", content):
+            lines = content.splitlines()
+            line_no = next((i for i, l in enumerate(lines, 1) if re.search(r"path\.join|renderFile|renderTemplate", l)), 1)
+            findings.append({
+                "rule_id": "SCA-ADV-050",
+                "category": "Şablon & Path Traversal Güvenliği (GHSA-mf59-3w52-vvfv)",
+                "severity": "ORTA",
+                "cwe": "CWE-22",
+                "cvss": 5.3,
+                "title": "Şablon Adı Dinamik Dosya Yolunda Kullanılıyor — Template Path Traversal Riski (GHSA-mf59-3w52-vvfv)",
+                "file": rel_path,
+                "line": line_no,
+                "match": lines[line_no - 1].strip()[:120] if lines else "template path",
+                "description": (
+                    "Şablon adı path.basename() veya allowlist/kök dizin doğrulaması olmadan dosya yoluna ekleniyor; "
+                    "saldırgan template dizini dışındaki dosyaları render ettirebilir."
+                ),
+                "fix": "Şablonları dinamik yol yerine sabit enum/allowlist anahtarlarıyla seçin; zorunlu dinamik kullanımda path.basename() ve çözümlenen yolun şablon kökü içinde kaldığını doğrulayın.",
+                "analyzer": "npm_sca_advisory",
+                "verified": True,
+            })
 
     # 16) vue-i18n v-html="$t(...)" / sanitizeTranslatedHtml / escapeParameter: false Kontrolü (CVE-2026-144408 / CVE-2026-144406)
     if low_path.endswith((".vue", ".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs")):
