@@ -50,5 +50,14 @@ class TestReportAndChains(unittest.TestCase):
         self.assertIn("Yönetici Güvenlik Özeti", exec_md)
         self.assertIn("P2", exec_md)
 
+    def test_vrt_cwe_boundary_no_substring_misclassification(self):
+        cors_vrt = map_finding_to_vrt({"rule_id": "CORS-001", "title": "Origin Bypass", "cwe": "CWE-942", "severity": "YÜKSEK"})
+        self.assertEqual(cors_vrt["vrt_priority"], "P2")
+        self.assertIn("CORS", cors_vrt["vrt_category"])
+
+        secret_vrt = map_finding_to_vrt({"rule_id": "SEC-001", "title": "Token Leak", "cwe": "CWE-798", "severity": "YÜKSEK"})
+        self.assertEqual(secret_vrt["vrt_priority"], "P2")
+        self.assertIn("Credentials", secret_vrt["vrt_category"])
+
 if __name__ == "__main__":
     unittest.main()

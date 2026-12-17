@@ -13,7 +13,6 @@ port taraması (temel TCP) ve derin başlık analizi.
 Yalnızca Python 3 standart kütüphanesi kullanır.
 """
 
-import os
 import re
 import json
 import time
@@ -22,7 +21,7 @@ import urllib.request
 import urllib.parse
 import urllib.error
 
-from safety_guard import is_in_scope, validate_probe_payload
+from safety_guard import check_target_ip_safety, is_in_scope, validate_probe_payload
 
 # Faz 6F: İş Mantığı Test Motoru
 from business_logic_engine import run_business_logic_scan
@@ -134,15 +133,47 @@ class RateLimitedClient:
     bütçesidir (varsayılan MAX_REQUESTS_PER_SCAN).
     """
 
-    def __init__(self, scope_url=None, max_requests=None):
+    def __init__(self, scope_url=None, max_requests=None, adaptive_backoff_sleep=False):
         self.request_count = 0
         self.last_request_at = 0.0
         self.scope_url = scope_url
         self.max_requests = int(max_requests) if max_requests else MAX_REQUESTS_PER_SCAN
         self._opener = urllib.request.build_opener(_ScopedRedirectHandler(scope_url)) if scope_url else None
+        self.adaptive_backoff_sleep = bool(adaptive_backoff_sleep)
+        self._adaptive_delay = 0.0
+        self.backoff_count = 0
+        self.waf_events = []
+
+    def _record_backpressure(self, status, headers, body, url):
+        hdr_low = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
+        body_low = (body or "")[:1200].lower()
+        waf_sig = None
+        if status in (429, 503):
+            waf_sig = f"HTTP {status}"
+        elif hdr_low.get("cf-mitigated") or "mod_security" in body_low or "attention required! | cloudflare" in body_low:
+            waf_sig = "WAF block signature"
+        if waf_sig:
+            self.backoff_count += 1
+            retry_after = 0.0
+            try:
+                retry_after = float(hdr_low.get("retry-after") or 0)
+            except ValueError:
+                retry_after = 0.0
+            next_delay = max(retry_after, (self._adaptive_delay * 2.0) if self._adaptive_delay else 2.0)
+            self._adaptive_delay = min(10.0, next_delay)
+            self.waf_events.append({"url": str(url)[:120], "status": status, "signal": waf_sig, "delay_sec": self._adaptive_delay})
+        elif status and status < 400 and self._adaptive_delay > 0:
+            self._adaptive_delay = round(self._adaptive_delay * 0.5, 2)
+
+    def adaptive_stats(self):
+        return {
+            "backoff_count": self.backoff_count,
+            "current_delay_sec": self._adaptive_delay,
+            "waf_events": list(self.waf_events[-10:]),
+        }
 
     def request(self, url, method="GET", params=None, headers=None, data=None, timeout=REQUEST_TIMEOUT):
-        """Rate-limited HTTP isteği (GET/POST/OPTIONS + özel başlık desteği)."""
+        """Rate-limited HTTP isteği (GET/POST/OPTIONS + özel başlık desteği + adaptif WAF backoff)."""
         if self.request_count >= self.max_requests:
             raise StopIteration("İstek üst sınırına ulaşıldı (%d)" % self.max_requests)
 
@@ -151,9 +182,10 @@ class RateLimitedClient:
             return {"status": None, "headers": {}, "body": "", "url": url,
                     "error": "KAPSAM_DISI", "blocked": "scope"}
 
+        required_wait = RATE_LIMIT_SECONDS + (self._adaptive_delay if (RATE_LIMIT_SECONDS > 0 or self.adaptive_backoff_sleep) else 0.0)
         elapsed = time.time() - self.last_request_at
-        if elapsed < RATE_LIMIT_SECONDS:
-            time.sleep(RATE_LIMIT_SECONDS - elapsed)
+        if required_wait > 0 and elapsed < required_wait:
+            time.sleep(required_wait - elapsed)
 
         if params:
             sep = "&" if "?" in url else "?"
@@ -177,14 +209,18 @@ class RateLimitedClient:
         try:
             with opener(req, timeout=timeout) as resp:
                 body = resp.read(256 * 1024).decode("utf-8", errors="replace")
-                return {"status": resp.status, "headers": dict(resp.headers), "body": body, "url": url, "error": None}
+                hdrs = dict(resp.headers)
+                self._record_backpressure(resp.status, hdrs, body, url)
+                return {"status": resp.status, "headers": hdrs, "body": body, "url": url, "error": None}
         except urllib.error.HTTPError as e:
             body = ""
             try:
                 body = e.read(256 * 1024).decode("utf-8", errors="replace")
             except Exception:
                 pass
-            return {"status": e.code, "headers": dict(e.headers or {}), "body": body, "url": url, "error": None}
+            hdrs = dict(e.headers or {})
+            self._record_backpressure(e.code, hdrs, body, url)
+            return {"status": e.code, "headers": hdrs, "body": body, "url": url, "error": None}
         except Exception as e:
             return {"status": None, "headers": {}, "body": "", "url": url, "error": str(e)}
 
@@ -1573,10 +1609,15 @@ def _get_header(headers, name):
             return v
     return None
 
-def _fetch_headers_only(url):
+def _fetch_headers_only(url, scope_url=None):
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 WebSecurityScanner/1.0"}, method="GET")
-        with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
+        parsed = urllib.parse.urlparse(url)
+        ok_ip, reason = check_target_ip_safety(parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80))
+        if not ok_ip:
+            return None, reason
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 WebSecurityScanner/2.1"}, method="GET")
+        opener = urllib.request.build_opener(_ScopedRedirectHandler(scope_url or url)).open
+        with opener(req, timeout=REQUEST_TIMEOUT) as resp:
             return dict(resp.headers), resp.status
     except urllib.error.HTTPError as e:
         return dict(e.headers or {}), e.code
@@ -1587,10 +1628,10 @@ def _fetch_headers_only(url):
 # =============================================================
 # Ana Aktif Tarama Orkestratörü
 # =============================================================
-def run_custom_test(client, url, param, payload):
+def run_custom_test(client, url, param, payload, headers=None):
     """
-    AI orkestratörü tarafından çağrılan, spesifik bir parametreye 
-    özel payload gönderen test fonksiyonu.
+    AI orkestratörü tarafından çağrılan, spesifik bir parametreye
+    özel payload (ve isteğe bağlı başlıklar) gönderen test fonksiyonu.
 
     Mevcut query parametreleri KORUNUR ve aynı addaki parametre payload ile
     DEĞİŞTİRİLİR (ikiz parametre oluşmaz — hedef ilk değeri okuduğu için
@@ -1611,7 +1652,7 @@ def run_custom_test(client, url, param, payload):
         except ValueError:
             merged_url = url
     # Kod düzeyinde payload koruması: LLM ne önerirse önersin yıkıcı / DoS / metadata payload'ı
-    # (ve URL'ye gömülmüş benzerleri) hedefe GÖNDERİLMEZ.
+    # (ve URL'ye gömülmüş benzerleri + özel başlıklar) hedefe GÖNDERİLMEZ.
     try:
         merged_query = urllib.parse.unquote_plus(urllib.parse.urlsplit(merged_url).query or "")
     except ValueError:
@@ -1622,8 +1663,30 @@ def run_custom_test(client, url, param, payload):
             return {"url": merged_url, "param": param, "payload": payload, "status": None,
                     "error": "PAYLOAD_REDDEDILDI", "blocked": "payload", "reason": reason,
                     "body": "", "body_length": 0, "headers": ""}
+
+    safe_headers = None
+    if isinstance(headers, dict) and headers:
+        safe_headers = {}
+        for hk, hv in list(headers.items())[:5]:
+            hks = str(hk or "").strip()
+            hvs = str(hv or "").strip()
+            if not hks or not hvs or not re.fullmatch(r"[A-Za-z0-9-]{1,64}", hks):
+                return {"url": merged_url, "param": param, "payload": payload, "status": None,
+                        "error": "PAYLOAD_REDDEDILDI", "blocked": "payload",
+                        "reason": "Geçersiz özel prob başlık adı.", "body": "", "body_length": 0, "headers": ""}
+            if hks.lower() in ("host", "cookie", "authorization", "proxy-authorization", "content-length", "transfer-encoding"):
+                return {"url": merged_url, "param": param, "payload": payload, "status": None,
+                        "error": "PAYLOAD_REDDEDILDI", "blocked": "payload",
+                        "reason": f"Hassas başlık enjeksiyonu engellendi: {hks}", "body": "", "body_length": 0, "headers": ""}
+            allowed_h, reason_h = validate_probe_payload(hvs, max_length=256)
+            if not allowed_h:
+                return {"url": merged_url, "param": param, "payload": payload, "status": None,
+                        "error": "PAYLOAD_REDDEDILDI", "blocked": "payload", "reason": reason_h,
+                        "body": "", "body_length": 0, "headers": ""}
+            safe_headers[hks] = hvs
+
     try:
-        resp = client.get(merged_url)
+        resp = client.get(merged_url, headers=safe_headers) if safe_headers else client.get(merged_url)
         if resp.get("blocked") == "scope":
             return {"url": merged_url, "param": param, "payload": payload, "status": None,
                     "error": "KAPSAM_DISI", "blocked": "scope",
@@ -1891,20 +1954,41 @@ def run_active_scan(base_url, modules=None, options=None):
     if not ETHICAL_GATE.is_confirmed(hostname or ""):
         return {"success": False, "error": "ETIK_ONAY_YOK", "message": "Aktif test için etik onay gerekli."}
 
-    all_modules = ["sqli", "nosqli", "ssti", "open_redirect", "xss", "csrf", "ssrf", "idor", "ports", "deep_headers", "cors_active", "jwt_oauth", "graphql", "hpp", "browser", "logic"]
+    all_modules = ["sqli", "nosqli", "ssti", "open_redirect", "xss", "csrf", "ssrf", "idor", "ports", "deep_headers", "cors_active", "jwt_oauth", "graphql", "hpp", "ai_app", "api_ws", "browser", "logic"]
     active_modules = modules if modules else all_modules
 
-    client = RateLimitedClient()
-    findings = []
-    module_stats = {}
     scan_url = base_url if "://" in base_url else "https://" + base_url
+    opts = options or {}
+    client = RateLimitedClient(scope_url=scan_url)
+
+    checkpoint_store = None
+    checkpoint_scan_id = opts.get("checkpoint_scan_id") or opts.get("resume_scan_id")
+    completed_set = set()
+    findings = []
+    if checkpoint_scan_id or opts.get("checkpoint_db"):
+        import policy_checkpoint
+        import uuid
+        checkpoint_store = policy_checkpoint.ScanCheckpointStore(db_path=opts.get("checkpoint_db"))
+        if opts.get("resume_scan_id"):
+            checkpoint_scan_id = str(opts["resume_scan_id"])
+            completed_set = checkpoint_store.completed_modules(checkpoint_scan_id)
+            findings.extend(checkpoint_store.load_findings(checkpoint_scan_id))
+        else:
+            checkpoint_scan_id = str(checkpoint_scan_id or ("chk_" + uuid.uuid4().hex[:10]))
+
+    module_stats = {}
 
     def _run(name, fn):
+        if name in completed_set:
+            module_stats[name] = {"ran": False, "resumed_from_checkpoint": True, "findings": 0}
+            return []
         t0 = time.time()
         try:
             result = fn()
             count = len(result) if isinstance(result, (list, tuple)) else 0
             module_stats[name] = {"ran": True, "findings": count, "duration_ms": int((time.time() - t0) * 1000), "requests": client.request_count}
+            if checkpoint_store and checkpoint_scan_id:
+                checkpoint_store.mark_module(checkpoint_scan_id, scan_url, name, status="done", findings=list(result or []))
             return result
         except StopIteration:
             module_stats[name] = {"ran": False, "skipped": "istek limiti", "duration_ms": int((time.time() - t0) * 1000)}
@@ -1941,6 +2025,12 @@ def run_active_scan(base_url, modules=None, options=None):
         findings += _run("graphql", lambda: test_graphql_active(client, scan_url))
     if "hpp" in active_modules:
         findings += _run("hpp", lambda: test_hpp_and_cache_poisoning(client, scan_url))
+    if "ai_app" in active_modules:
+        import ai_app_security
+        findings += _run("ai_app", lambda: ai_app_security.test_ai_app_security(client, scan_url))
+    if "api_ws" in active_modules:
+        import api_schema_ws
+        findings += _run("api_ws", lambda: api_schema_ws.test_api_schema_and_ws(client, scan_url, schema_data=opts.get("schema_data")))
 
     # Faz 6E: Tarayıcı Simülasyonu (crawler + JS + form + clickjacking + oturum)
     browser_site_map = []
@@ -2004,6 +2094,8 @@ def run_active_scan(base_url, modules=None, options=None):
         "real_browser": real_browser,
         "requests_sent": client.request_count,
         "rate_limit_seconds": RATE_LIMIT_SECONDS,
+        "adaptive_stats": client.adaptive_stats(),
+        "checkpoint_scan_id": checkpoint_scan_id,
         "duration_ms": int((time.time() - start) * 1000),
         "disclaimer": "Aktif testler yalnızca okuma amaçlı payload'larla, rate-limited olarak yürütülmüştür."
     }

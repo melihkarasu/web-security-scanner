@@ -14,7 +14,6 @@ import os
 import re
 import ast
 import math
-import json
 
 # =============================================================
 # 1. PYTHON AST ANALİZ MOTORU
@@ -726,11 +725,22 @@ EXTRA_RULES = [
      re.compile(r"\bzlib\.(?:unzip|unzipSync|createUnzip)\s*\("),
      "Resmi Node.js Ekim 2026 Bülteni (https://nodejs.org/tr/blog/vulnerability/october-2026-security-releases — CVE-2026-106070): Node.js 26.x zlib modülünde geçersiz ZIP yerel başlıklarının önbelleğe alınması hatasını gidermek için Node.js v26.12.1 sürümüne yükseltin."),
     # --- Resmi Node.js 9 Aralık 2026 Güvenlik Bülteni (https://nodejs.org/tr/blog/vulnerability/december-2026-security-releases) ---
-    # CVE'ler 9 Aralık 2026'da yayınlanacak; şimdilik sürüm tabanlı tespit ve yükseltme kuralı.
     ("NODE-ADV-011", "Node.js Güvenliği (Aralık 2026 Bülteni)", "YÜKSEK", "CWE-1104",
-     "Node.js Aralık 2026 Güvenlik Bülteni: Yamasız Node.js Sürümü (< 26.14.0, < 24.24.0, < 22.24.0) - HIGH severity",
-     re.compile(r"(?i)^FROM\s+node:(?:1[0-9]\.|2[0135]\.|20\.|18\.|22(?:\.(?:[0-9]|1[0-9]|2[0-2]|23\.[0-3]))?(?:[-\s]|$)|24(?:\.(?:[0-9]|1[0-9]|2[0-3]))?(?:[-\s]|$)|26(?:\.(?:[0-9]|1[0-3]))?(?:[-\s]|$))|^v?(?:1[0-9]|20|21|23|25)\.[0-9]+\.[0-9]+\s*$|^v?22\.(?:[0-9]|1[0-9]|2[0-3])\b|^v?24\.(?:[0-9]|1[0-9]|2[0-3])\b|^v?26\.(?:[0-9]|1[0-3])\b"),
-     "Birincil Çözüm (https://nodejs.org/tr/blog/vulnerability/december-2026-security-releases): Node.js 26.14.0, 24.24.0 ve 22.24.0 altı tüm sürümler HIGH severity güvenlik açığından etkilenmektedir. Doğrudan resmi Node.js v26.14.0, v24.24.0 (LTS) veya v22.24.0 (LTS) sürümüne yükseltin ve servisleri yeniden başlatın."),
+     "Node.js Aralık 2026 Güvenlik Bülteni: Yamasız Node.js Sürümü (< 26.15.0, < 24.24.0, < 22.24.0) - CVE-2026-143941..143948",
+     re.compile(r"(?i)^FROM\s+node:(?:1[0-9]\.|2[0135]\.|20\.|18\.|22(?:\.(?:[0-9]|1[0-9]|2[0-2]|23(?:\.[0-3])?)(?:\.\d+)?)?(?:[-\s]|$)|24(?:\.(?:[0-9]|1[0-9]|2[0-3])(?:\.\d+)?)?(?:[-\s]|$)|26(?:\.(?:[0-9]|1[0-4])(?:\.\d+)?)?(?:[-\s]|$))|^v?(?:1[0-9]|20|21|23|25)\.[0-9]+\.[0-9]+\s*$|^v?22\.(?:[0-9]|1[0-9]|2[0-3])\b|^v?24\.(?:[0-9]|1[0-9]|2[0-3])\b|^v?26\.(?:[0-9]|1[0-4])\b"),
+     "Birincil Çözüm (https://nodejs.org/tr/blog/vulnerability/december-2026-security-releases): Node.js 26.15.0, 24.24.0 ve 22.24.0 altı tüm sürümler 17 güvenlik açığından (CVE-2026-143941 HTTP/2 respondWithFD UAF DoS, CVE-2026-143942 TLS renegotiation, CVE-2026-143943 IPv6 TLS bypass, CVE-2026-143948 PEM DoS) etkilenmektedir. Resmi Node.js v26.15.0, v24.24.0 (LTS) veya v22.24.0 (LTS) sürümüne yükseltin."),
+    ("NODE-ADV-012", "Node.js Güvenliği (Aralık 2026 Bülteni)", "YÜKSEK", "CWE-416",
+     "CVE-2026-143941 (CVSS 7.5 High): HTTP/2 stream.respondWithFD() Use-After-Free Uzaktan DoS",
+     re.compile(r"\.respondWithFD\s*\("),
+     "Node.js Aralık 2026 Bülteni (CVE-2026-143941): HTTP/2 stream.respondWithFD() bekleyen dosya okumasında istemci RST_STREAM gönderdiğinde use-after-free çökmeye (DoS) yol açar. Node.js v26.15.0 / v24.24.0 / v22.24.0 sürümüne yükseltin."),
+    ("NODE-ADV-013", "Node.js Güvenliği (Aralık 2026 Bülteni)", "YÜKSEK", "CWE-295",
+     "CVE-2026-143942 (High): TLS requestCert:true + rejectUnauthorized:false İstemci Sertifikası Yeniden Anlaşma Atlatma",
+     re.compile(r"(?:requestCert\s*:\s*true[^\n]{0,200}rejectUnauthorized\s*:\s*false|rejectUnauthorized\s*:\s*false[^\n]{0,200}requestCert\s*:\s*true)"),
+     "Node.js Aralık 2026 Bülteni (CVE-2026-143942): requestCert:true ve rejectUnauthorized:false ile kurulan TLS sunucularında istemci TLS yeniden anlaşmasıyla güvenilmeyen sertifikada authorized:true kalabilir. Node.js v26.15.0 / v24.24.0 / v22.24.0 sürümüne yükseltin."),
+    ("NODE-ADV-014", "Tedarik Zinciri (pnpm CVE-2026-145650)", "KRİTİK", "CWE-22",
+     "CVE-2026-145650 (CVSS 10.0 Kritik): pnpm enable-global-virtual-store=true Path Traversal / RCE Yüzeyi",
+     re.compile(r"(?im)^\s*enable-global-virtual-store\s*=\s*true\b"),
+     "Aralık 2026 Kritik Bülten (CVE-2026-145650): pnpm v12.0.0–12.9.x sürümlerinde enable-global-virtual-store=true aktifken kötü niyetli paket sürüm dizesiyle keyfi dosya yazma / RCE oluşur. pnpm >= 12.10.0 sürümüne güncelleyin veya küresel sanal depoyu kapatın."),
 
     ("LANG-JAVA-001", "Java Güvenliği", "KRİTİK", "CWE-502", "Java ObjectInputStream.readObject Deserialization",
      re.compile(r"\bObjectInputStream\b[^;]*\.readObject\s*\("),
@@ -862,6 +872,15 @@ EXTRA_RULES = [
     ("AI-SEC-011", "AI & Ajan Güvenliği", "KRİTİK", "CWE-306", "CVE-2026-59726 / Strix aa66dc2: MCP Bridge veya Yardımcı Proxy'nin 0.0.0.0 / Dış Ağa Açılması",
      re.compile(r"(?i)(?:ruflo|mcp[-_]?bridge|mcp[-_]?server|ncat)[^\n]*(?:0\.0\.0\.0|--host\s+0\.0\.0\.0|-l\s+0\.0\.0\.0)|^\s*-\s*[\"']?(?:0\.0\.0\.0:)?\d{2,5}:(?:3000|3001|8080|8765|9000)\b.*(?:mcp|ruflo)", re.IGNORECASE),
      "30 Kasım 2026 Radarı (CVE-2026-59726 ruflo & usestrix/strix aa66dc2): MCP köprüleri ve ncat yardımcı proxy'leri varsayılan olarak 0.0.0.0 yerine yalnızca 127.0.0.1 (loopback) üzerinde dinlemeli; dış port yayını gerekiyorsa Bearer token veya mTLS zorunlu tutulmalıdır."),
+    ("AI-SEC-012", "AI & Ajan Güvenliği", "YÜKSEK", "CWE-89", "LLM Çıktısının Doğrudan SQL Sorgusuna Geçirilmesi (AI-to-SQLi)",
+     re.compile(r"(?:execute|query|raw)\s*\(\s*(?:f[\"'][^\"']*\{)?[^)\n]{0,80}(?:llm_output|ai_response|model_reply|assistant_msg|completion)\b", re.IGNORECASE),
+     "LLM yanıtı doğrudan SQL sorgu yürütmesine geçirilmiş; salt-okunur parametreli sorgular ve şema/izin beyaz listesi zorunlu tutun."),
+    ("AI-SEC-013", "AI & Ajan Güvenliği", "YÜKSEK", "CWE-74", "RAG Belge Metninin Temizlenmeden Prompt Şablonuna Eklenmesi (Indirect Prompt Injection)",
+     re.compile(r"(?:prompt|messages)\s*[\+=].*(?:rag_chunk|retrieved_doc|context_docs|vector_result|page_content)", re.IGNORECASE),
+     "Harici RAG belge parçaları sınır ayracı (untrusted-data fence) ve içerik temizleme olmadan LLM istemine birleştiriliyor."),
+    ("AI-SEC-014", "AI & Ajan Güvenliği", "ORTA", "CWE-284", "Aşırı Yetkili veya Kısıtsız MCP Araç Tanımı (Unrestricted Tool Schema)",
+     re.compile(r"(?:execute_shell|run_command|write_any_file|delete_all)[\"']?\s*[,:]\s*(?!.*approval|.*confirm)", re.IGNORECASE),
+     "Yüksek etkili MCP/ajan araçları için insan onayı (human-in-the-loop) ve parametre beyaz listesi zorunlu kılın."),
     # --- Faz 2: Cloud IAM, IaC & Modern Protokoller ---
     ("CLOUD-001", "Bulut & IaC Güvenliği", "KRİTİK", "CWE-732", "AWS S3 Genel Erişim ACL (public-read / block_public_acls=false)",
      re.compile(r"acl\s*=\s*[\"']public-read(?:-write)?[\"']|block_public_acls\s*=\s*false|ignore_public_acls\s*=\s*false", re.IGNORECASE),

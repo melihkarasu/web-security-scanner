@@ -87,7 +87,14 @@ def _post_json_adaptive(conn, url, headers, payload, label):
 # 3. Google Gemini API (Google AI Studio, Modeller: gemini-3.1-pro, gemini-3.8-flash)
 # 4. OpenRouter
 # 5. Ollama (Yerel / Host)
+# 6. Anthropic Claude (Doğrudan API)
+# 7. Azure OpenAI Service
+# 8. AWS Bedrock (SigV4)
+# 9. NVIDIA NIM (build.nvidia.com — integrate.api.nvidia.com/v1)
 # =============================================================
+
+NVIDIA_NIM_DEFAULT_BASE_URL = "https://integrate.api.nvidia.com/v1"
+NVIDIA_NIM_DEFAULT_MODEL = "meta/llama-3.3-70b-instruct"
 
 class AIConnector(ABC):
     """Tüm AI sağlayıcıları için temel soyutlama sınıfı.
@@ -226,8 +233,8 @@ class OpenAICompatibleConnector(AIConnector):
         choices = res_data.get("choices", [])
         if choices and "message" in choices[0]:
             msg = choices[0]["message"]
-            # Reasoning modellerde (DeepSeek-R1 vb.) content boş kalıp reasoning alanında metin dönebilir.
-            return msg.get("content") or msg.get("reasoning") or ""
+            # Reasoning modellerde (DeepSeek-R1, Qwen3, NVIDIA NIM vb.) content boş kalıp reasoning_content/reasoning dönebilir.
+            return msg.get("content") or msg.get("reasoning_content") or msg.get("reasoning") or ""
         return json.dumps(res_data)
 
 class VertexAIConnector(AIConnector):
@@ -440,7 +447,8 @@ class OpenRouterConnector(AIConnector):
         self._last_usage = _usage_from_openai(res_data)
         choices = res_data.get("choices") or []
         if choices and isinstance(choices[0], dict):
-            return (choices[0].get("message") or {}).get("content") or ""
+            msg = choices[0].get("message") or {}
+            return msg.get("content") or msg.get("reasoning_content") or msg.get("reasoning") or ""
         return json.dumps(res_data)
 
 class OllamaConnector(AIConnector):
@@ -857,6 +865,12 @@ class AIProviderFactory:
                 model_id=provider_config.get("model_id") or provider_config.get("model") or "anthropic.claude-3-5-sonnet-20241022-v2:0",
                 session_token=provider_config.get("session_token") or "",
                 max_tokens=provider_config.get("max_tokens") or 4096
+            )
+        elif provider in ("nvidia", "nvidia_nim", "nim", "build_nvidia"):
+            return OpenAICompatibleConnector(
+                api_key=provider_config.get("api_key") or provider_config.get("auth", {}).get("value") or "",
+                base_url=provider_config.get("base_url") or NVIDIA_NIM_DEFAULT_BASE_URL,
+                model=provider_config.get("model") or NVIDIA_NIM_DEFAULT_MODEL
             )
         else:
             raise ValueError(f"Desteklenmeyen AI sağlayıcısı: {provider}")

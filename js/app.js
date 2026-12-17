@@ -15,6 +15,7 @@
   try {
     const meta = document.querySelector('meta[name="wss-token"]');
     const token = meta ? (meta.getAttribute('content') || '') : '';
+    if (meta && meta.parentNode) meta.parentNode.removeChild(meta);
     if (!token || typeof window.fetch !== 'function') return;
     const nativeFetch = window.fetch.bind(window);
     let warned = false;
@@ -988,7 +989,7 @@ function renderSastStats(data) {
     if (entries.length > 0) {
       let badgeHtml = '<div class="sast-analyzer-breakdown mt-3 pt-3 border-t border-stone-100"><div class="text-[10px] font-bold text-mistral-slate uppercase tracking-wider mb-1.5">Analizci Kırılımı</div><div class="flex flex-wrap gap-1.5">';
       for (const [aKey, aCount] of entries) {
-        badgeHtml += '<span class="px-2 py-0.5 rounded-full bg-stone-100 border border-stone-200 text-[10px] font-mono text-stone-700">' + (ANALYZER_NAMES[aKey] || aKey) + ': <strong>' + aCount + '</strong></span>';
+        badgeHtml += '<span class="px-2 py-0.5 rounded-full bg-stone-100 border border-stone-200 text-[10px] font-mono text-stone-700">' + escapeHtml(ANALYZER_NAMES[aKey] || aKey) + ': <strong>' + escapeHtml(aCount) + '</strong></span>';
       }
       badgeHtml += '</div></div>';
       statsCard.insertAdjacentHTML('beforeend', badgeHtml);
@@ -1219,10 +1220,10 @@ function renderSastFindings() {
     <div class="p-3 rounded-xl border ${sevColors[f.severity] || 'border-stone-200'}">
       <div class="flex items-start justify-between gap-2 mb-1.5">
         <div class="flex items-center gap-2 flex-wrap">
-          <span class="px-2 py-0.5 rounded text-[10px] font-bold font-mono ${sevBadges[f.severity] || 'bg-stone-500 text-white'}">${f.severity}</span>
-          <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-stone-200/70 text-stone-700">${f.rule_id}</span>
-          <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-stone-100 border border-stone-200 text-stone-600">${f.cwe}</span>
-          ${f.cvss !== undefined ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-indigo-100 border border-indigo-200 text-indigo-700 font-bold">CVSS ${f.cvss}</span>` : ''}
+          <span class="px-2 py-0.5 rounded text-[10px] font-bold font-mono ${sevBadges[f.severity] || 'bg-stone-500 text-white'}">${escapeHtml(f.severity)}</span>
+          <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-stone-200/70 text-stone-700">${escapeHtml(f.rule_id)}</span>
+          <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-stone-100 border border-stone-200 text-stone-600">${escapeHtml(f.cwe)}</span>
+          ${f.cvss !== undefined ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-indigo-100 border border-indigo-200 text-indigo-700 font-bold">CVSS ${escapeHtml(f.cvss)}</span>` : ''}
           ${f.verified === true ? '<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-emerald-100 border border-emerald-200 text-emerald-700 font-bold" title="İkinci geçişte bağımsız olarak teyit edildi">✓ Doğrulandı</span>' : ''}
         </div>
         <span class="text-[10px] font-mono text-stone-500 whitespace-nowrap">${escapeHtml(f.category)}</span>
@@ -1271,13 +1272,16 @@ function renderSastDeps(deps) {
         <span class="text-xs font-bold font-mono text-mistral-ink">📦 ${escapeHtml(v.name)} <span class="text-stone-500">@${escapeHtml(v.version)}</span></span>
         <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-600 text-white">${v.vuln_count} CVE</span>
       </div>
-      ${v.vulns.map(vn => `
+      ${v.vulns.map(vn => {
+        const safeUrl = safeHttpUrl(vn.url);
+        return `
         <div class="mb-1 p-2 rounded-lg bg-white border border-rose-100 text-[11px]">
           <span class="font-mono font-bold text-rose-700">${escapeHtml(vn.id)}</span>
-          ${vn.url ? `<a href="${escapeAttr(vn.url)}" target="_blank" rel="noopener" class="text-mistral-orange hover:underline ml-1 text-[10px]">↗ detay</a>` : ''}
+          ${safeUrl ? `<a href="${escapeAttr(safeUrl)}" target="_blank" rel="noopener" class="text-mistral-orange hover:underline ml-1 text-[10px]">↗ detay</a>` : ''}
           <p class="text-stone-600 mt-0.5 leading-relaxed">${escapeHtml(vn.summary)}</p>
         </div>
-      `).join('')}
+      `;
+      }).join('')}
     </div>
   `).join('');
 
@@ -1876,7 +1880,7 @@ function renderActiveResults(data) {
         : (m.skipped
           ? '<span class="px-2 py-0.5 rounded text-[10px] font-bold font-mono bg-amber-100 text-amber-800">atlandı</span>'
           : '<span class="px-2 py-0.5 rounded text-[10px] font-bold font-mono bg-rose-100 text-rose-800">hata</span>');
-      return '<div class="p-2.5 rounded-xl border border-stone-200 bg-stone-50 flex items-center justify-between gap-2"><span class="text-xs font-mono font-semibold text-mistral-ink">' + (MODULE_NAMES[mid] || mid) + '</span>' + statusHtml + '</div>';
+      return '<div class="p-2.5 rounded-xl border border-stone-200 bg-stone-50 flex items-center justify-between gap-2"><span class="text-xs font-mono font-semibold text-mistral-ink">' + escapeHtml(MODULE_NAMES[mid] || mid) + '</span>' + statusHtml + '</div>';
     }).join('');
   }
 
@@ -2397,7 +2401,7 @@ function exportHtmlReport() {
 <html lang="tr">
 <head>
   <meta charset="UTF-8">
-  <title>Web Güvenlik Taraması Raporu — ${STATE.currentDomain || 'SAST'}</title>
+  <title>Web Güvenlik Taraması Raporu — ${escapeHtml(STATE.currentDomain || 'SAST')}</title>
   <style>
     body { font-family: -apple-system, 'Segoe UI', Roboto, sans-serif; max-width: 900px; margin: 0 auto; padding: 24px; color: #1c1917; background: #fdfaf6; line-height: 1.6; }
     h1 { border-bottom: 3px solid #fa520f; padding-bottom: 8px; }
@@ -2433,14 +2437,6 @@ function toggleLoading(isLoading) {
   if (btn) btn.disabled = isLoading;
   if (spinner) spinner.classList.toggle('hidden', !isLoading);
   if (btnText) btnText.innerText = isLoading ? 'Denetleniyor...' : 'Güvenlik Taramasıni Başlat';
-}
-
-function selectPreset(domain) {
-  const inputEl = document.getElementById('target-input');
-  if (inputEl) {
-    inputEl.value = domain;
-    startSecurityScan();
-  }
 }
 
 function showToast(msg, type = 'info') {
@@ -2511,7 +2507,25 @@ function escapeHtml(str) {
 
 function escapeAttr(str) {
   if (!str) return '';
-  return String(str).replace(/"/g, '&quot;').replace(/'/g, "\\'");
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;')
+    .replace(/\\/g, '&#92;')
+    .replace(/\r/g, '&#13;')
+    .replace(/\n/g, '&#10;');
+}
+
+function safeHttpUrl(raw) {
+  if (!raw) return '';
+  try {
+    const u = new URL(String(raw).trim(), window.location.origin);
+    return (u.protocol === 'http:' || u.protocol === 'https:') ? u.href : '';
+  } catch (e) {
+    return '';
+  }
 }
 
 // Sekme Değiştirme
@@ -2576,8 +2590,27 @@ function onAIProviderChange() {
     baseUrlContainer?.classList.remove('hidden');
     if (authLabel) authLabel.innerText = 'OpenAI Compatible API Key (sk-...)';
     if (authInput) authInput.placeholder = 'sk-... (veya yerel model için boş / anahtarınız)';
-    if (baseUrlInput && (!baseUrlInput.value || baseUrlInput.value.includes('localhost:11434'))) {
-      baseUrlInput.value = 'https://api.openai.com/v1';
+    if (baseUrlInput) {
+      baseUrlInput.placeholder = 'https://api.openai.com/v1';
+      if (!baseUrlInput.value || /localhost:11434|integrate\.api\.nvidia\.com/.test(baseUrlInput.value)) {
+        baseUrlInput.value = 'https://api.openai.com/v1';
+      }
+    }
+  } else if (provider === 'nvidia') {
+    baseUrlContainer?.classList.remove('hidden');
+    if (authLabel) authLabel.innerText = 'NVIDIA NIM API Key (nvapi-... — build.nvidia.com)';
+    if (authInput) authInput.placeholder = 'nvapi-...';
+    if (baseUrlInput) {
+      baseUrlInput.placeholder = 'https://integrate.api.nvidia.com/v1';
+      if (!baseUrlInput.value || /api\.openai\.com|localhost:11434|openai\.azure\.com/.test(baseUrlInput.value)) {
+        baseUrlInput.value = 'https://integrate.api.nvidia.com/v1';
+      }
+    }
+    if (modelInput) {
+      modelInput.placeholder = 'meta/llama-3.3-70b-instruct (veya deepseek-ai/deepseek-r1)';
+      if (!modelInput.value || /^(gpt-|gemini|gemma|google\/|claude-|anthropic\.|deepseek-chat)/.test(modelInput.value)) {
+        modelInput.value = 'meta/llama-3.3-70b-instruct';
+      }
     }
   } else if (provider === 'gemini') {
     if (authLabel) authLabel.innerText = 'Google AI Studio Gemini API Key (AIza...)';
@@ -2606,7 +2639,7 @@ function onAIProviderChange() {
     baseUrlContainer?.classList.remove('hidden');
     if (authLabel) authLabel.innerText = 'Kimlik Doğrulama (İsteğe bağlı)';
     if (authInput) authInput.placeholder = 'Yerel Ollama için genellikle boş bırakılır';
-    if (baseUrlInput && (!baseUrlInput.value || baseUrlInput.value.includes('api.openai.com'))) {
+    if (baseUrlInput && (!baseUrlInput.value || /api\.openai\.com|integrate\.api\.nvidia\.com/.test(baseUrlInput.value))) {
       baseUrlInput.value = 'http://localhost:11434';
     }
     if (modelInput && (!modelInput.value || modelInput.value.includes('gemini') || modelInput.value === 'gpt-4o')) {
@@ -2624,7 +2657,7 @@ function onAIProviderChange() {
     if (authInput) authInput.placeholder = 'Azure kaynağının API anahtarı';
     if (baseUrlInput) {
       baseUrlInput.placeholder = 'https://<kaynak-adı>.openai.azure.com';
-      if (/api\.openai\.com|localhost:11434/.test(baseUrlInput.value)) baseUrlInput.value = '';
+      if (/api\.openai\.com|localhost:11434|integrate\.api\.nvidia\.com/.test(baseUrlInput.value)) baseUrlInput.value = '';
     }
     if (modelInput) modelInput.placeholder = 'Dağıtım (deployment) adı, örn: gpt-4o';
   } else if (provider === 'bedrock') {
@@ -2713,6 +2746,9 @@ function updateAIStatusUI() {
   if (val === 'openai') {
     indicator.className = 'w-2.5 h-2.5 rounded-full bg-emerald-500';
     text.innerText = `OpenAI Compatible Aktif (${model || 'Endpoint'})`;
+  } else if (val === 'nvidia') {
+    indicator.className = 'w-2.5 h-2.5 rounded-full bg-lime-500';
+    text.innerText = `NVIDIA NIM Aktif (${model || 'build.nvidia.com'})`;
   } else if (val === 'gemini') {
     indicator.className = 'w-2.5 h-2.5 rounded-full bg-amber-500';
     text.innerText = `Gemini API Aktif (${model || 'gemini-3.1-pro'})`;
@@ -2725,6 +2761,15 @@ function updateAIStatusUI() {
   } else if (val === 'ollama') {
     indicator.className = 'w-2.5 h-2.5 rounded-full bg-sky-500';
     text.innerText = `Ollama Aktif (${model || 'Lokal Model'})`;
+  } else if (val === 'anthropic') {
+    indicator.className = 'w-2.5 h-2.5 rounded-full bg-orange-500';
+    text.innerText = `Anthropic Aktif (${model || 'claude-sonnet-5-5'})`;
+  } else if (val === 'azure') {
+    indicator.className = 'w-2.5 h-2.5 rounded-full bg-blue-500';
+    text.innerText = `Azure OpenAI Aktif (${model || 'Deployment'})`;
+  } else if (val === 'bedrock') {
+    indicator.className = 'w-2.5 h-2.5 rounded-full bg-amber-700';
+    text.innerText = `AWS Bedrock Aktif (${model || 'Model ID'})`;
   }
 }
 
@@ -2882,7 +2927,7 @@ function appendAILog(message, type = 'info') {
   
   const entry = document.createElement('div');
   entry.className = color + ' border-l-2 border-stone-700 pl-2';
-  entry.innerHTML = '<span class="text-stone-600">[' + timestamp + ']</span> <span class="font-bold">' + icon + ' ' + type.toUpperCase() + ':</span> ' + escapeHtml(message);
+  entry.innerHTML = '<span class="text-stone-600">[' + escapeHtml(timestamp) + ']</span> <span class="font-bold">' + icon + ' ' + escapeHtml(String(type).toUpperCase()) + ':</span> ' + escapeHtml(message);
   
   logEl.appendChild(entry);
   logEl.scrollTop = logEl.scrollHeight;
@@ -3106,7 +3151,7 @@ async function startAIOrchestrationScan(targetUrl, modules) {
     return null;
   }
 
-  if (['anthropic', 'azure', 'bedrock'].includes(aiProvider) && !aiAuth) {
+  if (['anthropic', 'azure', 'bedrock', 'nvidia'].includes(aiProvider) && !aiAuth) {
     showToast(aiProvider + ' için kimlik bilgisi (API anahtarı) gereklidir.', 'warning');
     return null;
   }
@@ -3214,7 +3259,7 @@ function setScannerEdition(edition, save = true) {
 
   if (ed === 'lite') {
     if (badge) {
-      badge.innerText = 'v2.0';
+      badge.innerText = 'v2.2';
       badge.className = 'text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold';
     }
     if (btnLite) btnLite.className = 'segmented-item is-active-emerald';
@@ -3228,7 +3273,7 @@ function setScannerEdition(edition, save = true) {
     toggleAnalysisGroup('ai', false);
   } else {
     if (badge) {
-      badge.innerText = 'v2.0';
+      badge.innerText = 'v2.2';
       badge.className = 'text-[10px] font-mono px-2 py-0.5 rounded-full bg-orange-100 text-mistral-orange border border-orange-200 font-bold';
     }
     if (btnFull) btnFull.className = 'segmented-item is-active-orange';
@@ -5082,7 +5127,7 @@ async function checkScannerUpdates(manual = false) {
     _LAST_UPDATE_INFO = info;
     if (!info || !info.ok) {
       if (dot) dot.className = 'w-2 h-2 rounded-full bg-stone-400 shrink-0';
-      label.textContent = info?.current_commit ? ('v2.0 · ' + info.current_commit) : 'Sürüm bilgisi yok';
+      label.textContent = info?.current_commit ? ('v2.2 · ' + info.current_commit) : 'Sürüm bilgisi yok';
       if (manual) showToast(info?.error || 'GitHub sürüm kontrolü yapılamadı.', 'warning');
       return;
     }

@@ -95,6 +95,20 @@ class ServerSecurityTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body), {"ok": True})
 
+    def test_csp_header_present_and_oversized_body_rejected(self):
+        status, headers, _ = self.call("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertIn("content-security-policy", headers)
+        self.assertIn("object-src 'none'", headers["content-security-policy"])
+
+        big_headers = self.auth({"Content-Length": str(server.MAX_JSON_BODY + 100), "Content-Type": "application/json"})
+        status_big, _, _ = self.call("POST", "/api/active-confirm", big_headers, b"{}")
+        self.assertEqual(status_big, 413)
+
+    def test_sast_git_diff_rejects_option_injection(self):
+        import sast_engine
+        self.assertEqual(sast_engine._get_git_diff_files(server.APP_DIR, "--output=/tmp/evil"), set())
+
 
 if __name__ == "__main__":
     unittest.main()

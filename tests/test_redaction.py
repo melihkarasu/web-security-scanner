@@ -42,11 +42,13 @@ class RedactionTests(unittest.TestCase):
 
     def test_vendor_tokens(self):
         samples = ["AKIAIOSFODNN7EXAMPLE", "ghp_" + "a" * 36, "xoxb-1234567890-abcdefghij", "AIza" + "B" * 35,
-                   "sk_live_" + "c" * 24, "sk-ant-api03-" + "d" * 30, "sk-proj-" + "e" * 30, "glpat-" + "f" * 20]
+                   "sk_live_" + "c" * 24, "sk-ant-api03-" + "d" * 30, "sk-proj-" + "e" * 30, "glpat-" + "f" * 20,
+                   "nvapi-" + "g" * 32]
         for raw in samples:
             out = redact_text("x %s y" % raw)
             self.assertNotIn(raw, out)
             self.assertIn("REDACTED", out)
+        self.assertEqual(redact_text("key nvapi-" + "Z" * 32), "key [REDACTED_NVIDIA_API_KEY]")
 
     def test_private_key_full_and_truncated(self):
         pem = ("-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA1234567890abcdef\nABCDEF==\n"

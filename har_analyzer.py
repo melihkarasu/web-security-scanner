@@ -14,6 +14,7 @@ Yalnızca Python 3 standart kütüphanesi kullanır.
 """
 
 import json
+import os
 import re
 import urllib.parse
 from collections import Counter
@@ -134,6 +135,7 @@ def analyze_har_data(har_data):
         acao = resp_hdrs.get("access-control-allow-origin", "").strip()
         acac = resp_hdrs.get("access-control-allow-credentials", "").strip().lower()
         req_origin = req_hdrs.get("origin", "").strip()
+        origin_host = (urllib.parse.urlsplit(req_origin).hostname or "").lower()
         if acao == "*" and acac == "true":
             add_finding(
                 "HAR-CORS-001", "CORS Güvenliği", "KRİTİK", "CWE-942",
@@ -141,7 +143,10 @@ def analyze_har_data(har_data):
                 url, f"ACAO={acao}, ACAC={acac}",
                 "Allow-Credentials: true kullanılırken kesin bir origin izin listesi uygulayın."
             )
-        elif acao and req_origin and acao == req_origin and acac == "true" and not req_origin.endswith(host):
+        elif (
+            acao and req_origin and acao == req_origin and acac == "true"
+            and (not host or not origin_host or (origin_host != host and not origin_host.endswith("." + host)))
+        ):
             add_finding(
                 "HAR-CORS-002", "CORS Güvenliği", "YÜKSEK", "CWE-942",
                 "Üçüncü Taraf Origin Yansıtması ile Credentials İzni",
@@ -210,8 +215,13 @@ def analyze_har_data(har_data):
     }
 
 
-def analyze_har_file(path):
+def analyze_har_file(path, max_bytes=50 * 1024 * 1024):
     """Diskteki bir .har dosyasını okuyup pasif güvenlik denetimi çalıştırır."""
+    if os.path.islink(path):
+        raise ValueError("Sembolik bağlantı olan HAR dosyaları desteklenmez.")
+    size = os.path.getsize(path)
+    if size > max_bytes:
+        raise ValueError(f"HAR dosyası çok büyük ({size} bayt; üst sınır {max_bytes}).")
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
         data = json.load(fh)
     return analyze_har_data(data)

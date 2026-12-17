@@ -68,6 +68,9 @@ def _connect():
     directory = os.path.dirname(path) or "."
     if not os.path.isdir(directory):
         os.makedirs(directory, mode=0o700, exist_ok=True)
+    if os.name != "nt" and not os.path.exists(path):
+        fd = os.open(path, os.O_CREAT | os.O_WRONLY, 0o600)
+        os.close(fd)
     conn = sqlite3.connect(path, timeout=10)
     conn.row_factory = sqlite3.Row
     for stmt in _SCHEMA:

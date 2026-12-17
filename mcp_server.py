@@ -14,12 +14,16 @@ import json
 import os
 import sys
 
+import auto_remediation
 import har_analyzer
+import iac_cicd_auditor
+import policy_checkpoint
+import reachability_engine
 import report_exporter
 import sast_engine
 import scan_history
 
-SERVER_INFO = {"name": "web-security-scanner", "version": "2.1.0"}
+SERVER_INFO = {"name": "web-security-scanner", "version": "2.2.0"}
 PROTOCOL_VERSION = "2024-11-05"
 
 TOOLS = [
@@ -94,12 +98,79 @@ TOOLS = [
             "required": ["query"],
         },
     },
+    {
+        "name": "wss_reachability",
+        "description": "SAST bulgularını kaynak koddaki HTTP rotalarıyla (Flask/FastAPI/Django/Express/Next.js/Laravel/Spring) korele eder.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Taranacak yerel proje dizini"},
+            },
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "wss_iac_audit",
+        "description": "Dockerfile, docker-compose, Kubernetes YAML ve GitHub Actions / GitLab CI dosyalarını denetler.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Taranacak yerel proje dizini"},
+            },
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "wss_verify_remediation",
+        "description": "Belirli bir SAST bulgusu için deterministik yama üretir, sözdizimi/SAST kapanışını doğrular ve SARIF fixes nesnesi döner.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "finding": {"type": "object"},
+                "source_code": {"type": "string"},
+                "file_path": {"type": "string"},
+            },
+            "required": ["finding", "source_code", "file_path"],
+        },
+    },
+    {
+        "name": "wss_policy_evaluate",
+        "description": "wss-policy.toml eşikleri ve wss-baseline.json istisnalarına göre bulgular için CI/CD kapı kararını hesaplar.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "findings": {"type": "array", "items": {"type": "object"}},
+                "policy_toml": {"type": "string"},
+                "baseline": {"type": "object"},
+                "kev_ids": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["findings"],
+        },
+    },
 ]
 
 
 def _rules_root():
+    override = os.environ.get("WSS_RULES_ROOT", "").strip()
+    if override:
+        return os.path.normpath(override)
     here = os.path.dirname(os.path.abspath(__file__))
     return os.path.normpath(os.path.join(here, "..", "vibecoding-security-rules"))
+
+
+def _check_workspace_path(raw_path, expect_dir=True):
+    target_path = os.path.abspath(str(raw_path or ""))
+    ws_root = os.environ.get("WSS_WORKSPACE_ROOT", "").strip()
+    if ws_root and os.environ.get("WSS_ALLOW_ANY_PATH", "").strip() != "1":
+        root_real = os.path.realpath(ws_root)
+        target_real = os.path.realpath(target_path)
+        if os.path.commonpath([root_real, target_real]) != root_real:
+            raise ValueError(f"Erişim reddedildi: yol WSS_WORKSPACE_ROOT ({ws_root}) dışında.")
+    if expect_dir and not os.path.isdir(target_path):
+        raise ValueError(f"Dizin bulunamadı: {target_path}")
+    if not expect_dir and not os.path.isfile(target_path):
+        raise ValueError(f"Dosya bulunamadı: {target_path}")
+    return target_path
 
 
 def _lookup_rules(query):
@@ -133,9 +204,7 @@ def _lookup_rules(query):
 def dispatch_tool(name, args):
     args = args or {}
     if name == "wss_sast_scan":
-        target_path = os.path.abspath(str(args.get("path") or ""))
-        if not os.path.isdir(target_path):
-            raise ValueError(f"Dizin bulunamadı: {target_path}")
+        target_path = _check_workspace_path(args.get("path"), expect_dir=True)
         res = sast_engine.sast_scan_directory(
             target_path,
             profile=args.get("profile", "standard"),
@@ -147,14 +216,10 @@ def dispatch_tool(name, args):
             "findings": res.get("findings", [])[:100],
         }
     if name == "wss_cve_check":
-        target_path = os.path.abspath(str(args.get("path") or ""))
-        if not os.path.isdir(target_path):
-            raise ValueError(f"Dizin bulunamadı: {target_path}")
+        target_path = _check_workspace_path(args.get("path"), expect_dir=True)
         return sast_engine.check_dependencies_osv(target_path)
     if name == "wss_analyze_har":
-        har_path = os.path.abspath(str(args.get("har_path") or ""))
-        if not os.path.isfile(har_path):
-            raise ValueError(f"HAR dosyası bulunamadı: {har_path}")
+        har_path = _check_workspace_path(args.get("har_path"), expect_dir=False)
         return har_analyzer.analyze_har_file(har_path)
     if name == "wss_scan_history":
         if args.get("diff_scan_id"):
@@ -170,6 +235,26 @@ def dispatch_tool(name, args):
         return {"format": fmt, "markdown": md}
     if name == "wss_rules_lookup":
         return _lookup_rules(args.get("query", ""))
+    if name == "wss_reachability":
+        target_path = _check_workspace_path(args.get("path"), expect_dir=True)
+        sres = sast_engine.sast_scan_directory(target_path)
+        return reachability_engine.correlate_reachability(target_path, sres.get("findings") or [])
+    if name == "wss_iac_audit":
+        target_path = _check_workspace_path(args.get("path"), expect_dir=True)
+        return iac_cicd_auditor.audit_iac_directory(target_path)
+    if name == "wss_verify_remediation":
+        return auto_remediation.generate_and_verify_patch(
+            args.get("finding") or {},
+            args.get("source_code") or "",
+            file_path=args.get("file_path") or "app.py",
+        )
+    if name == "wss_policy_evaluate":
+        return policy_checkpoint.evaluate_policy(
+            args.get("findings") or [],
+            policy_toml_str=args.get("policy_toml"),
+            baseline_data=args.get("baseline"),
+            kev_ids=args.get("kev_ids"),
+        )
     raise ValueError(f"Bilinmeyen araç: {name}")
 
 

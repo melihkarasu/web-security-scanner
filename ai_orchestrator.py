@@ -1,8 +1,8 @@
+import inspect
 import json
 import re
-import time
-from urllib.parse import urlsplit
-from typing import List, Dict, Any, Optional
+from urllib.parse import urljoin, urlsplit
+from typing import List, Dict, Any
 from ai_connector import AIProviderFactory
 from json_utils import extract_json as _extract_json_impl
 
@@ -264,6 +264,13 @@ CLAUDE_RED_PLAYBOOKS = {
         "Use non-destructive polyglot math evaluation markers ({{7*7}}, 49, <%= 7*7 %>) for SSTI, "
         "and single-quote / boolean differential (' AND 1=1 vs ' AND 1=2) for SQLi/NoSQLi."
     ),
+    "trusted_header_auth_bypass": (
+        "[SKILL: BugHunter v2.1.1 — trusted-header-auth-bypass & precondition-gate] "
+        "Inspect reverse-proxy / auth / admin routes for trusted internal header spoofing "
+        "(X-Forwarded-User, X-Remote-User, X-Customer-Id, X-Admin, X-Original-URL, X-Rewrite-URL, Kong X-Consumer-*) "
+        "using benign non-destructive identity differentials. Also enforce deployment/config precondition verification "
+        "before claiming runtime-dependent CVEs (no version-only speculation)."
+    ),
 }
 
 
@@ -282,6 +289,8 @@ def select_claude_red_playbooks(initial_data: Dict[str, Any], target_url: str) -
         selected.append("api_bola_mass")
     if any(k in blob for k in ("url=", "redirect=", "next=", "callback=", "uri=", "webhook", "amazonaws", "googleusercontent")):
         selected.append("ssrf_cloud")
+    if any(k in blob for k in ("auth", "admin", "login", "session", "proxy", "gateway", "kong", "nginx", "x-forwarded")):
+        selected.append("trusted_header_auth_bypass")
 
     selected.append("ssti_rce")
     return selected
@@ -586,8 +595,21 @@ class AIOrchestrator:
                 param = str(task.get("param") or "").strip()
                 payload = str(task.get("payload") or "").strip()
                 url = str(task.get("url") or target_url).strip()
-                sig = (url, param, payload)
-                if sig in tested_signatures or not param:
+                if url.startswith("/"):
+                    url = urljoin(target_url, url)
+                raw_headers = task.get("headers") if isinstance(task.get("headers"), dict) else None
+                probe_headers = {}
+                if raw_headers:
+                    for hk, hv in list(raw_headers.items())[:5]:
+                        hks = str(hk or "").strip()
+                        hvs = str(hv or "").strip()
+                        if (hks and hvs and re.fullmatch(r"[A-Za-z0-9-]{1,64}", hks)
+                                and not any(c in hvs for c in ("\r", "\n", "\x00"))
+                                and hks.lower() not in ("host", "cookie", "authorization",
+                                                        "proxy-authorization", "content-length", "transfer-encoding")):
+                            probe_headers[hks] = hvs[:256]
+                sig = (url, param, payload, tuple(sorted(probe_headers.items())))
+                if sig in tested_signatures or (not param and not probe_headers):
                     continue
                 tested_signatures.add(sig)
                 if cancelled():
@@ -599,7 +621,7 @@ class AIOrchestrator:
                 confirm_reason = _needs_confirmation(url, param, payload, task)
                 if confirm_reason:
                     question = ("AI şu testi yapmak istiyor: GET %s [%s] ← %s. Gerekçe: %s. Test edilsin mi?"
-                                % (url[:120], param, _trim(payload, 80) or "-", confirm_reason))
+                                % (url[:120], param or "-", _trim(payload, 80) or "-", confirm_reason))
                     answer = CONFIRM_NO
                     if control is not None and hasattr(control, "ask"):
                         try:
@@ -611,13 +633,27 @@ class AIOrchestrator:
                         executed.append({"url": url, "param": param, "payload": payload,
                                          "verdict": "SKIPPED_NEEDS_CONFIRMATION", "reason": confirm_reason,
                                          "loop": loop_count})
-                        emit("system", "⏭️ Test atlandı (onay yok): %s [%s] — %s" % (url[:70], param, confirm_reason))
+                        emit("system", "⏭️ Test atlandı (onay yok): %s [%s] — %s" % (url[:70], param or "-", confirm_reason))
                         continue
-                    emit("system", "✅ Operatör onayladı: %s [%s]" % (url[:70], param))
+                    emit("system", "✅ Operatör onayladı: %s [%s]" % (url[:70], param or "-"))
 
-                emit("strategist", "Test: %s [%s] ← payload %.60s" % (url[:80], param, payload or "-"))
+                emit("strategist", "Test: %s [%s] ← payload %.60s" % (url[:80], param or "headers", payload or "-"))
                 try:
-                    response = active_scanner_callback(url, param, payload)
+                    if probe_headers:
+                        try:
+                            sig_cb = inspect.signature(active_scanner_callback)
+                            accepts_headers = (
+                                "headers" in sig_cb.parameters
+                                or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_cb.parameters.values())
+                            )
+                        except (TypeError, ValueError):
+                            accepts_headers = False
+                        if accepts_headers:
+                            response = active_scanner_callback(url, param, payload, headers=probe_headers)
+                        else:
+                            response = active_scanner_callback(url, param, payload)
+                    else:
+                        response = active_scanner_callback(url, param, payload)
                 except Exception as e:
                     response = {"error": str(e)}
                 if not isinstance(response, dict):
@@ -676,6 +712,8 @@ class AIOrchestrator:
                     finding = {
                         "test": "AI Red Team (Strategist→Analyst)",
                         "severity": sev,
+                        "url": url,
+                        "param": param,
                         "title": "[AI-DOĞRULANMIŞ] %s — %s param=%s" % (
                             str(task.get("vuln_class") or "?").upper(), str(task.get("reason") or "")[:80], param),
                         "evidence": _trim("%s | kanıt: %s" % (

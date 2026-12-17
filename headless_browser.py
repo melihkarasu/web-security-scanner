@@ -43,7 +43,7 @@ try:
 except ImportError:  # Windows
     pwd = None
 
-from safety_guard import is_in_scope, normalize_origin, validate_probe_payload
+from safety_guard import check_target_ip_safety, is_in_scope, normalize_origin, validate_probe_payload
 
 RENDER_TIMEOUT_SECONDS = 45
 VIRTUAL_TIME_BUDGET_MS = 5000
@@ -342,6 +342,9 @@ class _ScopeProxyHandler(BaseHTTPRequestHandler):
                               "%s:%s" % (host, port))
         if not self.server.take_budget():
             return self._deny(429, "WSS kapsam vekili: istek bütçesi doldu.", "blocked_budget")
+        ok_ip, ip_reason = check_target_ip_safety(host, port)
+        if not ok_ip:
+            return self._deny(403, "WSS kapsam vekili: %s" % ip_reason, "blocked_scope", "%s:%s" % (host, port))
         try:
             upstream = socket.create_connection((host, port), timeout=10)
         except OSError:
@@ -367,6 +370,9 @@ class _ScopeProxyHandler(BaseHTTPRequestHandler):
                               "blocked_method")
         if not self.server.take_budget():
             return self._deny(429, "WSS kapsam vekili: istek bütçesi doldu.", "blocked_budget")
+        ok_ip, ip_reason = check_target_ip_safety(parts.hostname, parts.port or 80)
+        if not ok_ip:
+            return self._deny(403, "WSS kapsam vekili: %s" % ip_reason, "blocked_scope", parts.netloc.lower())
         path = parts.path or "/"
         if parts.query:
             path += "?" + parts.query

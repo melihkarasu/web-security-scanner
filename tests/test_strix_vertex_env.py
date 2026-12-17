@@ -25,7 +25,8 @@ class StrixVertexEnvTests(unittest.TestCase):
             gac = env["GOOGLE_APPLICATION_CREDENTIALS"]
             self.assertTrue(os.path.isfile(gac))
             # credential file must be valid SA JSON (the bug wrote the *path string* as file content)
-            self.assertEqual(json.load(open(gac)).get("project_id"), "proj-xyz")
+            with open(gac, "r", encoding="utf-8") as gf:
+                self.assertEqual(json.load(gf).get("project_id"), "proj-xyz")
             self.assertEqual(env["VERTEXAI_PROJECT"], "proj-xyz")
             self.assertEqual(env["VERTEXAI_LOCATION"], "global")
         finally:
@@ -36,7 +37,8 @@ class StrixVertexEnvTests(unittest.TestCase):
                                   "project_id": "override-proj",
                                   "auth": {"type": "service_account", "value": json.dumps(_sa("inner-proj"))}})
         gac = env["GOOGLE_APPLICATION_CREDENTIALS"]
-        self.assertEqual(json.load(open(gac)).get("client_email"), "svc@inner-proj.iam.gserviceaccount.com")
+        with open(gac, "r", encoding="utf-8") as gf:
+            self.assertEqual(json.load(gf).get("client_email"), "svc@inner-proj.iam.gserviceaccount.com")
         # explicit project_id overrides the SA's project
         self.assertEqual(env["VERTEXAI_PROJECT"], "override-proj")
         os.remove(gac)

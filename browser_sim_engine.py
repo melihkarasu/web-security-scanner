@@ -12,9 +12,7 @@ Etik onay + rate limit (active_scan_engine altyapısını kullanır).
 Yalnızca Python 3 standart kütüphanesi.
 """
 
-import os
 import re
-import json
 import time
 import urllib.request
 import urllib.parse

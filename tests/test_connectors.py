@@ -106,5 +106,42 @@ class TelemetryAndErrorTests(unittest.TestCase):
         self.assertFalse(tele["ok"])
 
 
+class NvidiaNIMConnectorTests(unittest.TestCase):
+    def test_default_base_url_and_reasoning_content_fallback(self):
+        conn = m.AIProviderFactory.create_connector({
+            "provider": "nvidia",
+            "api_key": "nvapi-unit-test-token-1234567890",
+            "model": "deepseek-ai/deepseek-r1",
+        })
+        payload = json.dumps({
+            "choices": [{"message": {"content": "", "reasoning_content": "verified reasoning output"}}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 3},
+        }).encode()
+        captured, restore = _install_capture(payload)
+        try:
+            out = conn.chat("hi", json_mode=True)
+        finally:
+            restore()
+        self.assertEqual(captured[0]["url"], "https://integrate.api.nvidia.com/v1/chat/completions")
+        self.assertEqual(captured[0]["headers"].get("Authorization"), "Bearer nvapi-unit-test-token-1234567890")
+        self.assertEqual(out, "verified reasoning output")
+        self.assertEqual(conn.pop_usage(), {"input_tokens": 5, "output_tokens": 3})
+
+    def test_build_nvidia_alias_and_custom_base_url(self):
+        conn = m.AIProviderFactory.create_connector({
+            "provider": "build_nvidia",
+            "api_key": "k",
+            "base_url": "https://custom.nim.local/v1/",
+            "model": "meta/llama-3.3-70b-instruct",
+        })
+        captured, restore = _install_capture(json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode())
+        try:
+            out = conn.chat("ping")
+        finally:
+            restore()
+        self.assertEqual(captured[0]["url"], "https://custom.nim.local/v1/chat/completions")
+        self.assertEqual(out, "ok")
+
+
 if __name__ == "__main__":
     unittest.main()

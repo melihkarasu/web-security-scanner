@@ -14,7 +14,11 @@ ajanı başka bir adrese ya da yıkıcı bir payload'a yönlendirebilir. Bu mod�
 Yalnızca Python standart kütüphanesi kullanır.
 """
 
+import ipaddress
+import os
+import posixpath
 import re
+import socket
 import urllib.parse
 
 DEFAULT_PORTS = {"http": 80, "https": 443}
@@ -55,6 +59,71 @@ def is_in_scope(url, scope_url):
     """url, scope_url ile aynı köken (scheme + host + port) mü?"""
     origin = normalize_origin(url)
     return origin is not None and origin == normalize_origin(scope_url)
+
+
+_METADATA_IPS = frozenset({
+    "169.254.169.254",
+    "169.254.170.2",
+    "100.100.100.200",
+    "fd00:ec2::254",
+})
+
+
+def _classify_ip_blocked(ip_obj, block_private=False):
+    """IP nesnesinin engellenip engellenmeyeceğini döner (her zaman metadata + isteğe bağlı özel ağ)."""
+    if getattr(ip_obj, "ipv4_mapped", None) is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    ip_str = str(ip_obj).lower()
+    if ip_str in _METADATA_IPS or ip_obj.is_multicast:
+        return "bulut metadata veya multicast IP adresi engellendi: %s" % ip_str
+    if block_private:
+        if (
+            ip_obj.is_loopback
+            or ip_obj.is_private
+            or ip_obj.is_link_local
+            or ip_obj.is_reserved
+            or ip_obj.is_unspecified
+            or (ip_obj.version == 4 and ip_obj in ipaddress.IPv4Network("100.64.0.0/10"))
+        ):
+            return "özel/yerel ağ IP adresi engellendi: %s" % ip_str
+    return ""
+
+
+def check_target_ip_safety(hostname, port=None, block_private=None):
+    """Hedef hostname'in DNS çözümlemesini yapıp metadata (her zaman) ve özel IP'leri (isteğe bağlı) engeller."""
+    host = (hostname or "").strip().strip("[]").lower().rstrip(".")
+    if not host:
+        return False, "geçersiz hedef alan adı"
+    if host in ("wss-browser", "wss-browser.local") or (host == "wss-browser" and port == 9230):
+        return False, "dahili tarayıcı yan konteynerine erişim engellendi"
+    if block_private is None:
+        block_private = os.environ.get("WSS_BLOCK_PRIVATE_TARGETS", "").strip().lower() in ("1", "true", "yes", "on")
+
+    try:
+        ip_literal = ipaddress.ip_address(host)
+        reason = _classify_ip_blocked(ip_literal, block_private=block_private)
+        if reason:
+            return False, reason
+        return True, ""
+    except ValueError:
+        pass
+
+    try:
+        infos = socket.getaddrinfo(host, port or 80, type=socket.SOCK_STREAM)
+    except OSError:
+        return True, ""
+
+    for info in infos:
+        addr = info[4][0]
+        addr_clean = addr.split("%", 1)[0]
+        try:
+            ip_obj = ipaddress.ip_address(addr_clean)
+        except ValueError:
+            continue
+        reason = _classify_ip_blocked(ip_obj, block_private=block_private)
+        if reason:
+            return False, reason
+    return True, ""
 
 
 _SQL_COMMENT = re.compile(r"/\*.*?\*/", re.S)
@@ -259,9 +328,16 @@ class ScopePolicy:
                 return False, "kapsam dışı (denylist) alan adı: %s" % host
         if not any(_match_host(host, pat) for pat in self.allowed_hosts):
             return False, "izin listesinde bulunmayan alan adı: %s" % host
-        path = urllib.parse.urlsplit(url.strip()).path or "/"
+        raw_path = urllib.parse.urlsplit(url.strip()).path or "/"
+        decoded_path = urllib.parse.unquote(raw_path).replace("\\", "/")
+        path = posixpath.normpath(decoded_path)
+        if not path.startswith("/"):
+            path = "/" + path
         for dp in self.denied_paths:
-            if path == dp or path.startswith(dp.rstrip("/") + "/"):
+            dp_norm = posixpath.normpath(urllib.parse.unquote(str(dp or "")).replace("\\", "/"))
+            if not dp_norm.startswith("/"):
+                dp_norm = "/" + dp_norm
+            if path == dp_norm or path.startswith(dp_norm.rstrip("/") + "/"):
                 return False, "kapsam dışı yol: %s" % path
         return True, ""
 

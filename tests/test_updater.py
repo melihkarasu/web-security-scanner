@@ -1,4 +1,5 @@
 import io
+import json
 import os
 import tarfile
 import tempfile
@@ -97,15 +98,56 @@ class UpdaterTests(unittest.TestCase):
                 res = updater.apply_update(app_dir, data_dir=data_dir)
                 self.assertTrue(res["ok"])
                 self.assertIn("server.py", res["updated_files"])
-                self.assertEqual(open(os.path.join(app_dir, "server.py"), "rb").read(), b"v2-updated")
-                self.assertEqual(open(os.path.join(app_dir, ".env"), "rb").read(), b"SECRET=keep")
+                with open(os.path.join(app_dir, "server.py"), "rb") as f:
+                    self.assertEqual(f.read(), b"v2-updated")
+                with open(os.path.join(app_dir, ".env"), "rb") as f:
+                    self.assertEqual(f.read(), b"SECRET=keep")
 
                 # Simulate container restart (overwrite server.py back to v1 and restore from data_dir)
                 with open(os.path.join(app_dir, "server.py"), "wb") as f:
                     f.write(b"v1")
                 restored = updater.restore_persisted_update(app_dir, data_dir=data_dir)
                 self.assertEqual(restored, 1)
-                self.assertEqual(open(os.path.join(app_dir, "server.py"), "rb").read(), b"v2-updated")
+                with open(os.path.join(app_dir, "server.py"), "rb") as f:
+                    self.assertEqual(f.read(), b"v2-updated")
+
+    def test_git_blob_sha1_normalizes_crlf_to_lf(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lf_path = os.path.join(tmp, "lf.py")
+            crlf_path = os.path.join(tmp, "crlf.py")
+            with open(lf_path, "wb") as f:
+                f.write(b"line1\nline2\n")
+            with open(crlf_path, "wb") as f:
+                f.write(b"line1\r\nline2\r\n")
+            self.assertEqual(updater.git_blob_sha1(lf_path), updater.git_blob_sha1(crlf_path))
+
+    def test_restore_persisted_update_skips_when_image_id_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = os.path.join(tmp, "app")
+            data_dir = os.path.join(tmp, "data")
+            os.makedirs(app_dir, exist_ok=True)
+            os.makedirs(os.path.join(data_dir, "live_update", "files"), exist_ok=True)
+            with open(os.path.join(app_dir, ".wss_image_id"), "w", encoding="utf-8") as f:
+                f.write("new-image-sha\n")
+            with open(os.path.join(app_dir, "server.py"), "wb") as f:
+                f.write(b"new-image-code")
+            with open(os.path.join(data_dir, "live_update", "files", "server.py"), "wb") as f:
+                f.write(b"old-persisted-code")
+            with open(os.path.join(data_dir, "live_update", "meta.json"), "w", encoding="utf-8") as f:
+                json.dump({"commit": "old123", "image_id": "old-image-sha"}, f)
+
+            restored = updater.restore_persisted_update(app_dir, data_dir=data_dir)
+            self.assertEqual(restored, 0)
+            with open(os.path.join(app_dir, "server.py"), "rb") as f:
+                self.assertEqual(f.read(), b"new-image-code")
+            self.assertFalse(os.path.exists(os.path.join(data_dir, "live_update", "meta.json")))
+
+    def test_is_safe_relpath_rejects_traversal_and_backslashes(self):
+        self.assertFalse(updater._is_safe_relpath("..\\etc\\passwd.py"))
+        self.assertFalse(updater._is_safe_relpath("../server.py"))
+        self.assertFalse(updater._is_safe_relpath("C:\\temp\\server.py"))
+        self.assertFalse(updater._is_safe_relpath(".env"))
+        self.assertTrue(updater._is_safe_relpath("js/app.js"))
 
 
 if __name__ == "__main__":

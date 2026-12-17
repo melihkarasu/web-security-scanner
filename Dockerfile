@@ -37,6 +37,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # Uygulama kaynak kodları ve statik dosyalar
 COPY . .
 
+# Windows CRLF satır sonlarını LF'ye normalize et ve imaj kimliği (.wss_image_id) üret
+RUN python3 -c "import hashlib, pathlib; root=pathlib.Path('/app'); h=hashlib.sha256(); \
+exts={'.py','.js','.css','.html','.sh','.yml','.yaml','.json','.md','.txt'}; \
+[p.write_bytes(p.read_bytes().replace(b'\r\n', b'\n')) for p in sorted(root.rglob('*')) if p.is_file() and (p.suffix in exts or p.name.startswith('Dockerfile')) and b'\x00' not in p.read_bytes()]; \
+[h.update((str(p.relative_to(root))+'\n').encode()+p.read_bytes()) for p in sorted(root.rglob('*')) if p.is_file() and p.suffix in {'.py','.js','.css','.html'}]; \
+(root/'.wss_image_id').write_text(h.hexdigest()+'\n', encoding='utf-8')"
+
 # Root olmayan güvenli kullanıcı oluşturma
 RUN mkdir -p /app/data /app/strix_scans && useradd -m -u 1000 scanneruser && chown -R scanneruser:scanneruser /app
 USER scanneruser

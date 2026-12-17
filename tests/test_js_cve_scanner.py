@@ -1,4 +1,5 @@
 import os
+import sys
 import tempfile
 import unittest
 
@@ -43,13 +44,22 @@ class JsCveScannerTests(unittest.TestCase):
         pkg_json = '{"dependencies": {"next": "15.5.10", "react": "19.0.0"}}'
         f_pkg = js_cve_scanner.scan_file_for_js_cves("package.json", pkg_json, allow_network=False)
         self.assertTrue(any(x["rule_id"] == "NEXT-ADV-001" and "15.5.29" in x["fix"] for x in f_pkg))
+        self.assertTrue(any(x["rule_id"] == "NEXT-ADV-007" and "15.5.31" in x["fix"] for x in f_pkg))
 
         pkg_16 = '{"dependencies": {"next": "16.4.2"}}'
         f_pkg16 = js_cve_scanner.scan_file_for_js_cves("package.json", pkg_16, allow_network=False)
         self.assertTrue(any(x["rule_id"] == "NEXT-ADV-001" and "16.4.5" in x["fix"] for x in f_pkg16))
+        self.assertTrue(any(x["rule_id"] == "NEXT-ADV-007" and "16.5.2" in x["fix"] for x in f_pkg16))
 
-        pkg_patched = '{"dependencies": {"next": "16.4.5"}}'
-        self.assertEqual(js_cve_scanner.scan_file_for_js_cves("package.json", pkg_patched, allow_network=False), [])
+        # 16.4.5 Kasım bülteninden temiz ama 15 Aralık 2026 (16.5.2) bülteni tarafından yakalanmalı
+        pkg_nov = '{"dependencies": {"next": "16.4.5"}}'
+        f_nov = js_cve_scanner.scan_file_for_js_cves("package.json", pkg_nov, allow_network=False)
+        self.assertFalse(any(x["rule_id"] == "NEXT-ADV-001" for x in f_nov))
+        self.assertTrue(any(x["rule_id"] == "NEXT-ADV-007" and "16.5.2" in x["fix"] for x in f_nov))
+
+        for patched_ver in ("16.5.2", "15.5.31"):
+            pkg_patched = '{"dependencies": {"next": "' + patched_ver + '"}}'
+            self.assertEqual(js_cve_scanner.scan_file_for_js_cves("package.json", pkg_patched, allow_network=False), [])
 
         code_cache = '"use cache";\nimport { unstable_cache } from "next/cache";\nexport async function getTenant(buf: Uint8Array) { return unstable_cache(async () => 1)(); }'
         f_code = js_cve_scanner.scan_file_for_js_cves("app/data.ts", code_cache, allow_network=False)
@@ -294,18 +304,20 @@ class JsCveScannerTests(unittest.TestCase):
         # 1. RetireJS 6f15a3f DOMPurify (< 3.5.0) & Bootstrap 6.0.0-alpha.1 CDN checks
         html_retire = (
             '<script src="https://cdn.jsdelivr.net/npm/dompurify@3.4.18/dist/purify.min.js"></script>\n'
-            '<script src="https://cdn.jsdelivr.net/npm/bootstrap@6.0.0/dist/js/bootstrap.bundle.min.js"></script>'
+            '<script src="https://cdn.jsdelivr.net/npm/bootstrap@6.0.0-alpha.1/dist/js/bootstrap.bundle.min.js"></script>'
         )
         f_ret = js_cve_scanner.scan_file_for_js_cves("index.html", html_retire, allow_network=False)
         ret_blob = " ".join(f["title"] + " " + f.get("description", "") for f in f_ret)
         self.assertIn("CVE-2026-144292", ret_blob)
         self.assertIn("CVE-2026-141416", ret_blob)
 
-        # DOMPurify 3.5.0 should be clean
+        # DOMPurify 3.5.0, Bootstrap 6.0.0-alpha.2 and Bootstrap 6.0.0 should be clean
         self.assertEqual(
             js_cve_scanner.scan_file_for_js_cves(
                 "index.html",
-                '<script src="https://cdn.jsdelivr.net/npm/dompurify@3.5.0/dist/purify.min.js"></script>',
+                '<script src="https://cdn.jsdelivr.net/npm/dompurify@3.5.0/dist/purify.min.js"></script>\n'
+                '<script src="https://cdn.jsdelivr.net/npm/bootstrap@6.0.0-alpha.2/dist/js/bootstrap.bundle.min.js"></script>\n'
+                '<script src="https://cdn.jsdelivr.net/npm/bootstrap@6.0.0/dist/js/bootstrap.bundle.min.js"></script>',
                 allow_network=False,
             ),
             [],
@@ -459,7 +471,8 @@ class JsCveScannerTests(unittest.TestCase):
         self.assertEqual(js_cve_scanner.evaluate_node_openvex("cve-2015-3193", "6.0.0", document=vex_doc)["matches"], [])
 
         # 4. Strix 6fd105f: yalnızca sahip olunan alt süreç ağacını sonlandır ve topla
-        proc = subprocess.Popen(["/bin/sh", "-c", "sleep 30"], start_new_session=True)
+        popen_kw = {"start_new_session": True} if os.name != "nt" else {}
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], **popen_kw)
         result = strix_engine.terminate_owned_process_tree(proc, grace_seconds=0.1)
         self.assertTrue(result["terminated"])
         self.assertIsNotNone(proc.returncode)
@@ -478,6 +491,51 @@ class JsCveScannerTests(unittest.TestCase):
         self.assertTrue(any("GHSA-qw8j-4xj7-6f28" in f["title"] for f in dns_f))
         otp_f = active_scan_engine.test_verification_code_rate_limit(MockDec14Client(), "http://127.0.0.1:3210")
         self.assertTrue(any(f.get("verdict") == "needs_validation" for f in otp_f))
+
+    def test_dec17_2026_updates_nextjs_pnpm_and_nodejs(self):
+        import tempfile, deep_sast_engine, sast_engine, ai_orchestrator
+
+        # 1. Next.js next.config.js NEXT-ADV-006 regex fix + NEXT-ADV-008 unsafe distDir
+        cfg_bad = 'module.exports = { cacheComponents: true, distDir: "public/out" };'
+        f_cfg = js_cve_scanner.scan_file_for_js_cves("next.config.js", cfg_bad, allow_network=False)
+        cfg_ids = {f["rule_id"] for f in f_cfg}
+        self.assertIn("NEXT-ADV-006", cfg_ids)
+        self.assertIn("NEXT-ADV-008", cfg_ids)
+
+        # 2. pnpm CVE-2026-145650 (12.9.0 flagged, 12.10.0 clean)
+        f_pnpm_bad = js_cve_scanner.scan_file_for_js_cves(
+            "package.json", '{"packageManager": "pnpm@12.9.0"}', allow_network=False
+        )
+        self.assertTrue(any(f["rule_id"] == "PNPM-CVE-2026-145650" for f in f_pnpm_bad))
+        self.assertEqual(
+            js_cve_scanner.scan_file_for_js_cves("package.json", '{"packageManager": "pnpm@12.10.0"}', allow_network=False),
+            [],
+        )
+
+        # 3. Node.js 26.14.0 vs 26.15.0 + CVE-2026-143941/143942/145650 SAST kurallari
+        with tempfile.TemporaryDirectory() as tmp:
+            open(os.path.join(tmp, "Dockerfile"), "w", encoding="utf-8").write("FROM node:26.14.0-slim\n")
+            open(os.path.join(tmp, ".npmrc"), "w", encoding="utf-8").write("enable-global-virtual-store=true\n")
+            open(os.path.join(tmp, "srv.js"), "w", encoding="utf-8").write(
+                "stream.respondWithFD(fd);\ntls.createServer({ requestCert: true, rejectUnauthorized: false });\n"
+            )
+            res = sast_engine.sast_scan_directory(tmp)
+            ids = {f["rule_id"] for f in res["findings"]}
+            for rid in ("NODE-ADV-011", "NODE-ADV-012", "NODE-ADV-013", "NODE-ADV-014"):
+                self.assertIn(rid, ids)
+
+            # 26.15.0 temiz olmali
+            with tempfile.TemporaryDirectory() as tmp_ok:
+                open(os.path.join(tmp_ok, "Dockerfile"), "w", encoding="utf-8").write("FROM node:26.15.0-slim\n")
+                res_ok = sast_engine.sast_scan_directory(tmp_ok)
+                self.assertFalse(any(f["rule_id"] == "NODE-ADV-011" for f in res_ok["findings"]))
+
+        # 4. BugHunter v2.1.1 trusted-header playbook secimi
+        skills = ai_orchestrator.select_claude_red_playbooks(
+            {"attack_surface": {"pages": ["http://t.test/admin/login"], "forms": []}},
+            "http://t.test/admin/login",
+        )
+        self.assertIn("trusted_header_auth_bypass", skills)
 
 
 if __name__ == "__main__":

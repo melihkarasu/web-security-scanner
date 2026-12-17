@@ -285,6 +285,10 @@ PROVIDER_MODEL_PREFIX = {
     "openai": "openai/",
     "openai_compatible": "openai/",
     "custom": "openai/",
+    "nvidia": "nvidia_nim/",
+    "nvidia_nim": "nvidia_nim/",
+    "nim": "nvidia_nim/",
+    "build_nvidia": "nvidia_nim/",
     "gemini": "gemini/",
     "gemini_api": "gemini/",
     "google": "gemini/",
@@ -397,7 +401,19 @@ def strix_capabilities():
     return caps
 
 
-def build_strix_env(ai_config: dict, strix_env_opts: dict = None) -> dict:
+def _validate_cli_arg(value, field_name, allow_leading_dash=False):
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if any(ch in text for ch in ("\x00", "\r", "\n")):
+        raise ValueError(f"Geçersiz kontrol karakteri: {field_name}")
+    if not allow_leading_dash and text.startswith("-"):
+        raise ValueError(f"Güvenlik nedeniyle '-' ile başlayan değer reddedildi: {field_name}")
+    return text
+
+
+def build_strix_env(ai_config: dict, strix_env_opts: dict = None,
+                    allow_file_path: bool = True, cleanup_files: list = None) -> dict:
     """UI'daki AI ve Strix ortam yapılandırmasını Strix'in ortam değişkenlerine çevirir."""
     env = dict(os.environ)
     env["STRIX_TELEMETRY"] = "0"
@@ -426,8 +442,8 @@ def build_strix_env(ai_config: dict, strix_env_opts: dict = None) -> dict:
         sa_path = None
         sa_info = None
         if auth_type == "service_account" and key:
-            # 'key' ya bir dosya YOLU ya da doğrudan Service Account JSON içeriği olabilir (UI her ikisini de yollayabilir).
-            if os.path.exists(key):
+            # 'key' ya bir dosya YOLU ya da doğrudan Service Account JSON içeriği olabilir.
+            if allow_file_path and not key.lstrip().startswith("{") and os.path.exists(key):
                 sa_path = key
                 try:
                     with open(key, "r", encoding="utf-8") as f:
@@ -439,11 +455,18 @@ def build_strix_env(ai_config: dict, strix_env_opts: dict = None) -> dict:
                     sa_info = json.loads(key)
                 except Exception:
                     sa_info = None
+                if not isinstance(sa_info, dict):
+                    raise ValueError("Vertex Service Account değeri geçerli bir JSON nesnesi olmalıdır.")
                 import tempfile
                 fd, sa_path = tempfile.mkstemp(prefix="strix_sa_", suffix=".json")
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
                     f.write(key)
-                os.chmod(sa_path, 0o600)
+                try:
+                    os.chmod(sa_path, 0o600)
+                except OSError:
+                    pass
+                if isinstance(cleanup_files, list):
+                    cleanup_files.append(sa_path)
         elif auth_type == "service_account" and env.get("GOOGLE_APPLICATION_CREDENTIALS"):
             # Anahtar verilmedi ama konteynere bağlı gcloud Service Account / ADC mevcut.
             sa_path = env["GOOGLE_APPLICATION_CREDENTIALS"]
@@ -500,6 +523,15 @@ def build_strix_env(ai_config: dict, strix_env_opts: dict = None) -> dict:
             region = "us-east-1"
         env["AWS_REGION_NAME"] = region
         env["AWS_DEFAULT_REGION"] = region
+    elif provider in ("nvidia", "nvidia_nim", "nim", "build_nvidia"):
+        if not key:
+            raise ValueError("Strix taraması için NVIDIA NIM (build.nvidia.com) API anahtarı (nvapi-...) gereklidir.")
+        api_base = base_url or "https://integrate.api.nvidia.com/v1"
+        env["LLM_API_KEY"] = key
+        env["NVIDIA_NIM_API_KEY"] = key
+        env["NVIDIA_API_KEY"] = key
+        env["LLM_API_BASE"] = api_base
+        env["NVIDIA_NIM_API_BASE"] = api_base
     else:
         if not key:
             raise ValueError("Strix taraması için API anahtarı gereklidir (%s sağlayıcısı)." % provider)
@@ -534,6 +566,18 @@ def build_strix_env(ai_config: dict, strix_env_opts: dict = None) -> dict:
     ):
         val = (opts.get(opt_key) or ai_config.get(opt_key) or "").strip()
         if val:
+            if opt_key == "sandbox_network":
+                if val.lower() == "host" or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", val):
+                    raise ValueError("Geçersiz sandbox_network değeri: %s" % val)
+            elif opt_key == "sandbox_cpus":
+                try:
+                    cpus = float(val)
+                except ValueError:
+                    raise ValueError("Geçersiz sandbox_cpus değeri.")
+                val = str(max(0.25, min(16.0, cpus)))
+            elif opt_key == "sandbox_mem_limit":
+                if not re.fullmatch(r"\d{1,6}[mMgG]", val):
+                    raise ValueError("Geçersiz sandbox_mem_limit değeri (ör. 2g, 1024m).")
             env[env_name] = val
 
     extra_headers = opts.get("llm_extra_headers") or ai_config.get("llm_extra_headers")
@@ -646,10 +690,12 @@ def extract_run_artifacts(run_dir):
             cur = conn.cursor()
             tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
             for tbl in tables:
-                cols = [c[1] for c in cur.execute(f"PRAGMA table_info({tbl})").fetchall()]
+                if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(tbl or "")):
+                    continue
+                cols = [c[1] for c in cur.execute(f'PRAGMA table_info("{tbl}")').fetchall()]
                 for col in ("agent_id", "session_id"):
                     if col in cols:
-                        for aid, cnt in cur.execute(f"SELECT {col}, COUNT(*) FROM {tbl} GROUP BY {col}").fetchall():
+                        for aid, cnt in cur.execute(f'SELECT "{col}", COUNT(*) FROM "{tbl}" GROUP BY "{col}"').fetchall():
                             if aid:
                                 msg_counts[str(aid)] = msg_counts.get(str(aid), 0) + int(cnt)
                         break
@@ -717,23 +763,24 @@ def terminate_owned_process_tree(proc, grace_seconds=3.0):
         return {"success": True, "status": "already_exited", "exit_code": proc.returncode, "terminated": False}
 
     try:
-        pgid = os.getpgid(proc.pid)
+        pgid = os.getpgid(proc.pid) if hasattr(os, "getpgid") else None
     except Exception:
         pgid = None
 
-    def _signal(sig):
+    def _signal(sig_name):
         # Sadece bizim start_new_session ile oluşturduğumuz process group varsa grup sinyali gönder.
-        if pgid == proc.pid:
+        sig = getattr(signal, sig_name, None)
+        if pgid == proc.pid and hasattr(os, "killpg") and sig is not None:
             os.killpg(pgid, sig)
         else:
-            # Paylaşımlı grup varsa yalnızca sahip olduğumuz ana sürece dokun.
-            if sig == signal.SIGTERM:
+            # Paylaşımlı grup varsa veya Windows'ta yalnızca sahip olduğumuz ana sürece dokun.
+            if sig_name == "SIGTERM":
                 proc.terminate()
             else:
                 proc.kill()
 
     try:
-        _signal(signal.SIGTERM)
+        _signal("SIGTERM")
     except ProcessLookupError:
         return {"success": True, "status": "already_exited", "terminated": False}
 
@@ -742,7 +789,7 @@ def terminate_owned_process_tree(proc, grace_seconds=3.0):
         return {"success": True, "status": "terminated_gracefully", "exit_code": proc.returncode, "terminated": True}
     except subprocess.TimeoutExpired:
         try:
-            _signal(signal.SIGKILL)
+            _signal("SIGKILL")
         except ProcessLookupError:
             pass
         proc.wait(timeout=2)
@@ -752,7 +799,7 @@ def terminate_owned_process_tree(proc, grace_seconds=3.0):
 class StrixScan:
     """Tek bir Strix tarama sürecini ve çıktılarını yönetir."""
 
-    def __init__(self, scan_id, target, mode, workspace_dir, proc, cmd, log_path):
+    def __init__(self, scan_id, target, mode, workspace_dir, proc, cmd, log_path, cleanup_files=None):
         self.scan_id = scan_id
         self.target = target
         self.mode = mode
@@ -760,9 +807,19 @@ class StrixScan:
         self.proc = proc
         self.cmd = cmd
         self.log_path = log_path
+        self.cleanup_files = list(cleanup_files or [])
         self.started_at = time.time()
         self.finished = False
         self.exit_code = None
+
+    def _cleanup_temp_files(self):
+        for path in self.cleanup_files:
+            try:
+                if path and os.path.isfile(path):
+                    os.remove(path)
+            except OSError:
+                pass
+        self.cleanup_files = []
 
     def _runs_base(self):
         return os.path.join(self.workspace_dir, "strix_runs")
@@ -787,7 +844,7 @@ class StrixScan:
                 f.seek(0, 2)
                 size = f.tell()
                 f.seek(max(0, size - limit))
-                return f.read().decode("utf-8", errors="replace")
+                return redaction.redact_text(f.read().decode("utf-8", errors="replace"))
         except Exception:
             return ""
 
@@ -797,6 +854,7 @@ class StrixScan:
         if not self.finished and self.proc is not None:
             self.finished = True
             self.exit_code = self.proc.returncode
+            self._cleanup_temp_files()
         return False
 
     def live_findings(self):
@@ -854,6 +912,7 @@ class StrixScan:
         result = terminate_owned_process_tree(self.proc)
         self.finished = True
         self.exit_code = self.proc.returncode if self.proc else self.exit_code
+        self._cleanup_temp_files()
         result["scan_id"] = self.scan_id
         return result
 
@@ -979,9 +1038,14 @@ class StrixManager:
               max_turns=120, max_budget=None, fail_on=None, extra_targets=None,
               scope_mode=None, diff_base=None, config=None, mcp_config=None,
               mcp_servers=None, mcp_exclude=None, target_list=None,
-              workspace_files=None, resume=None, strix_env_opts=None):
+              workspace_files=None, resume=None, strix_env_opts=None,
+              allow_local_sa_path=True):
         if mode not in SCAN_MODES:
             mode = "standard"
+        if isinstance(mcp_config, dict) and mcp_config and os.environ.get("WSS_ALLOW_STRIX_MCP_CONFIG", "").strip() != "1":
+            return {"success": False,
+                    "error": "STRIX_MCP_CONFIG_KAPALI",
+                    "message": "İstemci kaynaklı mcp_config varsayılan olarak kapalıdır (WSS_ALLOW_STRIX_MCP_CONFIG=1 ile açılabilir)."}
         binary = _which_strix()
         if not binary:
             return {"success": False,
@@ -999,6 +1063,10 @@ class StrixManager:
 
             run_name = (resume or "").strip()
             if run_name:
+                try:
+                    run_name = _validate_cli_arg(run_name, "resume")
+                except ValueError as e:
+                    return {"success": False, "error": "STRIX_YAPILANDIRMA", "message": str(e)}
                 info = self.get_run_info(run_name)
                 if not info:
                     return {"success": False, "error": "STRIX_RUN_BULUNAMADI",
@@ -1015,10 +1083,19 @@ class StrixManager:
                 os.makedirs(workspace_dir, exist_ok=True)
 
             log_path = os.path.join(workspace_dir, "strix_output.log")
+            cleanup_files = []
 
             try:
-                env = build_strix_env(ai_config or {}, strix_env_opts or {})
+                env = build_strix_env(
+                    ai_config or {}, strix_env_opts or {},
+                    allow_file_path=allow_local_sa_path, cleanup_files=cleanup_files
+                )
             except ValueError as e:
+                for cf in cleanup_files:
+                    try:
+                        os.remove(cf)
+                    except OSError:
+                        pass
                 return {"success": False, "error": "STRIX_YAPILANDIRMA", "message": str(e)}
 
             def _write(rel, content, limit=262144):
@@ -1028,65 +1105,91 @@ class StrixManager:
                     f.write(str(content)[:limit])
                 return path
 
-            cmd = [binary, "--non-interactive", "--scan-mode", mode,
-                   "--max-turns", str(max_turns)]
+            try:
+                cmd = [binary, "--non-interactive", "--scan-mode", mode,
+                       "--max-turns", str(max(1, min(1000, int(max_turns))))]
 
-            if run_name:
-                cmd += ["--resume", run_name]
-            else:
-                cmd += ["--target", target]
-                for t in (extra_targets or [])[:5]:
-                    if isinstance(t, str) and t.strip():
-                        cmd += ["--target", t.strip()]
-                tl = [str(t).strip() for t in (target_list or []) if str(t).strip()][:50]
-                if tl:
-                    cmd += ["--target-list", _write("targets.txt", "\n".join(tl))]
+                if run_name:
+                    cmd += ["--resume", run_name]
+                else:
+                    cmd += ["--target", _validate_cli_arg(target, "target")]
+                    for t in (extra_targets or [])[:5]:
+                        if isinstance(t, str) and t.strip():
+                            cmd += ["--target", _validate_cli_arg(t, "extra_targets")]
+                    tl = [_validate_cli_arg(t, "target_list") for t in (target_list or []) if str(t).strip()][:50]
+                    if tl:
+                        cmd += ["--target-list", _write("targets.txt", "\n".join(tl))]
 
-            if max_budget:
-                cmd += ["--max-budget", str(max_budget)]
-            if fail_on in ("critical", "high", "medium", "low", "info"):
-                cmd += ["--fail-on", fail_on]
-            merged_instruction = (
-                f"{instruction.strip()}\n\n{CAIDO_HTTPQL_GRAMMAR_PROMPT}"
-                if instruction and instruction.strip()
-                else CAIDO_HTTPQL_GRAMMAR_PROMPT
-            )
-            cmd += ["--instruction-file", _write("instruction.txt", merged_instruction, 12000)]
-            if scope_mode in ("auto", "diff", "full"):
-                cmd += ["--scope-mode", scope_mode]
-                if scope_mode == "diff" and diff_base:
-                    cmd += ["--diff-base", str(diff_base)[:200]]
-            if isinstance(config, dict) and config:
-                cmd += ["--config", _write("cli-config.json", json.dumps(config))]
-            if isinstance(mcp_config, dict) and mcp_config:
-                cmd += ["--mcp-config", _write("mcp-servers.json", json.dumps(mcp_config))]
-            for name in (mcp_servers or [])[:10]:
-                if isinstance(name, str) and name.strip():
-                    cmd += ["--mcp-server", name.strip()]
-            for name in (mcp_exclude or [])[:10]:
-                if isinstance(name, str) and name.strip():
-                    cmd += ["--mcp-exclude", name.strip()]
-            for wf in (workspace_files or [])[:5]:
-                if not isinstance(wf, dict):
-                    continue
-                name = os.path.basename(str(wf.get("name") or "")).strip()
-                if not name or name.startswith("."):
-                    continue
-                path = _write("workspace_files/%s" % name, wf.get("content") or "")
-                dest = str(wf.get("dest") or "").strip()
-                cmd += ["--workspace-file", path + (":" + dest if dest else "")]
+                if max_budget:
+                    cmd += ["--max-budget", str(max(0.01, float(max_budget)))]
+                if fail_on in ("critical", "high", "medium", "low", "info"):
+                    cmd += ["--fail-on", fail_on]
+                merged_instruction = (
+                    f"{instruction.strip()}\n\n{CAIDO_HTTPQL_GRAMMAR_PROMPT}"
+                    if instruction and instruction.strip()
+                    else CAIDO_HTTPQL_GRAMMAR_PROMPT
+                )
+                cmd += ["--instruction-file", _write("instruction.txt", merged_instruction, 12000)]
+                if scope_mode in ("auto", "diff", "full"):
+                    cmd += ["--scope-mode", scope_mode]
+                    if scope_mode == "diff" and diff_base:
+                        cmd += ["--diff-base", _validate_cli_arg(str(diff_base)[:200], "diff_base")]
+                if isinstance(config, dict) and config:
+                    cmd += ["--config", _write("cli-config.json", json.dumps(config))]
+                if isinstance(mcp_config, dict) and mcp_config:
+                    cmd += ["--mcp-config", _write("mcp-servers.json", json.dumps(mcp_config))]
+                for name in (mcp_servers or [])[:10]:
+                    if isinstance(name, str) and name.strip():
+                        cmd += ["--mcp-server", _validate_cli_arg(name, "mcp_servers")]
+                for name in (mcp_exclude or [])[:10]:
+                    if isinstance(name, str) and name.strip():
+                        cmd += ["--mcp-exclude", _validate_cli_arg(name, "mcp_exclude")]
+                for wf in (workspace_files or [])[:5]:
+                    if not isinstance(wf, dict):
+                        continue
+                    name = os.path.basename(str(wf.get("name") or "")).strip()
+                    if not name or name.startswith("."):
+                        continue
+                    path = _write("workspace_files/%s" % name, wf.get("content") or "")
+                    dest = _validate_cli_arg(str(wf.get("dest") or "").strip(), "workspace_files.dest")
+                    if dest and (dest.startswith("/") or "\\" in dest or ".." in dest.split("/")):
+                        raise ValueError("Geçersiz workspace_files.dest yolu.")
+                    cmd += ["--workspace-file", path + (":" + dest if dest else "")]
+            except ValueError as e:
+                for cf in cleanup_files:
+                    try:
+                        os.remove(cf)
+                    except OSError:
+                        pass
+                return {"success": False, "error": "STRIX_YAPILANDIRMA", "message": str(e)}
 
+            logf = None
             try:
                 logf = open(log_path, "ab", buffering=0)
-                proc = subprocess.Popen(
-                    cmd, cwd=workspace_dir, env=env,
-                    stdout=logf, stderr=subprocess.STDOUT,
-                    start_new_session=True,
-                )
+                popen_kw = {
+                    "cwd": workspace_dir,
+                    "env": env,
+                    "stdout": logf,
+                    "stderr": subprocess.STDOUT,
+                }
+                if os.name != "nt":
+                    popen_kw["start_new_session"] = True
+                proc = subprocess.Popen(cmd, **popen_kw)
             except Exception as e:
+                for cf in cleanup_files:
+                    try:
+                        os.remove(cf)
+                    except OSError:
+                        pass
                 return {"success": False, "error": "STRIX_BAŞLATMA_HATASI", "message": str(e)[:300]}
+            finally:
+                if logf is not None:
+                    try:
+                        logf.close()
+                    except OSError:
+                        pass
 
-            scan = StrixScan(scan_id, target, mode, workspace_dir, proc, cmd, log_path)
+            scan = StrixScan(scan_id, target, mode, workspace_dir, proc, cmd, log_path, cleanup_files=cleanup_files)
             self._scans[scan_id] = scan
             done = [k for k, v in self._scans.items() if v.finished and k != scan_id]
             for k in done[-20:]:

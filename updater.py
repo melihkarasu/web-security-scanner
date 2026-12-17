@@ -14,7 +14,7 @@ import hashlib
 import io
 import json
 import os
-import shutil
+import re
 import subprocess
 import tarfile
 import tempfile
@@ -33,20 +33,66 @@ TRACKED_CORE_FILES = (
     "js/app.js",
     "css/style.css",
     "sast_engine.py",
+    "deep_sast_engine.py",
     "active_scan_engine.py",
+    "browser_sim_engine.py",
+    "business_logic_engine.py",
     "headless_browser.py",
+    "browser_service.py",
     "strix_engine.py",
     "ai_orchestrator.py",
     "ai_connector.py",
+    "ai_jobs.py",
+    "json_utils.py",
+    "safety_guard.py",
+    "redaction.py",
+    "scan_history.py",
+    "threat_intel.py",
+    "security_assistant.py",
+    "har_analyzer.py",
+    "report_exporter.py",
+    "mcp_server.py",
     "updater.py",
     "js_cve_scanner.py",
+    "reachability_engine.py",
+    "oob_canary.py",
+    "auth_matrix_engine.py",
+    "ai_app_security.py",
+    "api_schema_ws.py",
+    "iac_cicd_auditor.py",
+    "auto_remediation.py",
+    "policy_checkpoint.py",
 )
 
 UPDATABLE_EXTENSIONS = (".py", ".html", ".js", ".css", ".md", ".sh", ".json", ".txt", ".yml", ".yaml")
-PROTECTED_PATHS = frozenset({".env", "data", "strix_scans", "__pycache__", ".git"})
+PROTECTED_PATHS = frozenset({".env", "data", "strix_scans", "__pycache__", ".git", ".wss_image_id"})
 
 _CACHE_LOCK = threading.Lock()
 _CHECK_CACHE = {"at": 0.0, "data": None}
+
+
+def _self_update_enabled():
+    return os.environ.get("WSS_DISABLE_SELF_UPDATE", "").strip() != "1"
+
+
+def _read_image_id(app_dir):
+    p = os.path.join(app_dir, ".wss_image_id")
+    if not os.path.isfile(p):
+        return ""
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def _is_within_dir(base_dir, target_path):
+    try:
+        base_real = os.path.realpath(base_dir)
+        target_real = os.path.realpath(target_path)
+        return os.path.commonpath([base_real, target_real]) == base_real
+    except (ValueError, OSError):
+        return False
 
 
 def git_blob_sha1(file_path):
@@ -54,6 +100,8 @@ def git_blob_sha1(file_path):
     try:
         with open(file_path, "rb") as f:
             data = f.read()
+        if b"\x00" not in data:
+            data = data.replace(b"\r\n", b"\n")
         header = ("blob %d\0" % len(data)).encode("ascii")
         return hashlib.sha1(header + data).hexdigest()
     except OSError:
@@ -161,7 +209,7 @@ def check_for_updates(app_dir, data_dir=None, force=False):
             "latest_date": latest_date,
             "changed_files": changed_files,
             "changed_count": len(changed_files),
-            "can_self_update": os.access(app_dir, os.W_OK),
+            "can_self_update": _self_update_enabled() and os.access(app_dir, os.W_OK),
             "in_docker": os.path.exists("/.dockerenv"),
             "release_url": "https://github.com/%s/commits/%s" % (GITHUB_REPO, GITHUB_BRANCH),
             "checked_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -185,7 +233,9 @@ def check_for_updates(app_dir, data_dir=None, force=False):
 
 
 def _is_safe_relpath(rel_path):
-    if not rel_path or rel_path.startswith("/") or ".." in rel_path.split("/"):
+    if not rel_path or "\\" in rel_path or "\x00" in rel_path or ":" in rel_path:
+        return False
+    if rel_path.startswith("/") or ".." in rel_path.split("/"):
         return False
     top = rel_path.split("/")[0]
     if top in PROTECTED_PATHS:
@@ -195,6 +245,8 @@ def _is_safe_relpath(rel_path):
 
 def apply_update(app_dir, data_dir=None):
     """GitHub main arşivini indirir, uygulama dosyalarını günceller ve kalıcı önbelleğe yazar."""
+    if not _self_update_enabled():
+        return {"ok": False, "error": "Uygulama içi canlı güncelleme devre dışı (WSS_DISABLE_SELF_UPDATE=1)."}
     if not os.access(app_dir, os.W_OK):
         return {"ok": False, "error": "Uygulama dizini (%s) yazılabilir değil." % app_dir}
 
@@ -203,7 +255,10 @@ def apply_update(app_dir, data_dir=None):
     latest_sha = info.get("latest_commit_full") or ""
     latest_msg = info.get("latest_message") or ""
 
-    tar_url = "https://codeload.github.com/%s/tar.gz/refs/heads/%s" % (GITHUB_REPO, GITHUB_BRANCH)
+    if re.fullmatch(r"[0-9a-fA-F]{40}", latest_sha):
+        tar_url = "https://codeload.github.com/%s/tar.gz/%s" % (GITHUB_REPO, latest_sha)
+    else:
+        tar_url = "https://codeload.github.com/%s/tar.gz/refs/heads/%s" % (GITHUB_REPO, GITHUB_BRANCH)
     req = urllib.request.Request(tar_url, headers={"User-Agent": "WebSecurityScanner-Updater/2.0"})
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
@@ -231,6 +286,8 @@ def apply_update(app_dir, data_dir=None):
                     continue
                 new_bytes = fobj.read()
                 dest_path = os.path.join(app_dir, rel_path)
+                if not _is_within_dir(app_dir, dest_path) or os.path.islink(dest_path):
+                    continue
                 os.makedirs(os.path.dirname(dest_path) or app_dir, exist_ok=True)
 
                 old_bytes = None
@@ -255,9 +312,10 @@ def apply_update(app_dir, data_dir=None):
                 # Docker kalıcı birimine de yedekle (konteyner yeniden başlatılırsa korunur)
                 try:
                     p_dest = os.path.join(persist_files_dir, rel_path)
-                    os.makedirs(os.path.dirname(p_dest), exist_ok=True)
-                    with open(p_dest, "wb") as pf:
-                        pf.write(new_bytes)
+                    if _is_within_dir(persist_files_dir, p_dest):
+                        os.makedirs(os.path.dirname(p_dest), exist_ok=True)
+                        with open(p_dest, "wb") as pf:
+                            pf.write(new_bytes)
                 except OSError:
                     pass
 
@@ -274,6 +332,7 @@ def apply_update(app_dir, data_dir=None):
         meta = {
             "commit": latest_sha,
             "message": latest_msg,
+            "image_id": _read_image_id(app_dir),
             "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "updated_files": updated_files,
         }
@@ -301,12 +360,37 @@ def apply_update(app_dir, data_dir=None):
         return {"ok": False, "error": "Güncelleme uygulanırken hata oluştu: %s" % str(e)[:180]}
 
 
+def _clear_persisted_update(persist_root):
+    import shutil as _shutil
+    for sub in ("files", "meta.json"):
+        target = os.path.join(persist_root, sub)
+        try:
+            if os.path.isdir(target):
+                _shutil.rmtree(target, ignore_errors=True)
+            elif os.path.isfile(target):
+                os.remove(target)
+        except OSError:
+            pass
+
+
 def restore_persisted_update(app_dir, data_dir=None):
     """Docker konteyneri yeniden başladığında /app/data/live_update içindeki güncel dosyaları geri yükler."""
+    if not _self_update_enabled():
+        return 0
     persist_root = os.path.join(data_dir or os.path.join(app_dir, "data"), "live_update")
     meta_path = os.path.join(persist_root, "meta.json")
     files_dir = os.path.join(persist_root, "files")
     if not (os.path.isfile(meta_path) and os.path.isdir(files_dir)):
+        return 0
+    try:
+        with open(meta_path, "r", encoding="utf-8") as mf:
+            meta = json.load(mf)
+    except Exception:
+        meta = {}
+    current_image_id = _read_image_id(app_dir)
+    if current_image_id and (not isinstance(meta, dict) or meta.get("image_id") != current_image_id):
+        # Yeni derlenmiş Docker imajı: kalıcı birimdeki eski canlı güncellemeyi temizle ve imajı düşürme.
+        _clear_persisted_update(persist_root)
         return 0
     restored = 0
     for root, _dirs, files in os.walk(files_dir):
@@ -316,6 +400,8 @@ def restore_persisted_update(app_dir, data_dir=None):
             if not _is_safe_relpath(rel_path):
                 continue
             dest_path = os.path.join(app_dir, rel_path)
+            if not _is_within_dir(app_dir, dest_path) or os.path.islink(dest_path):
+                continue
             try:
                 with open(src_path, "rb") as sf:
                     s_bytes = sf.read()
@@ -327,6 +413,7 @@ def restore_persisted_update(app_dir, data_dir=None):
                     os.makedirs(os.path.dirname(dest_path) or app_dir, exist_ok=True)
                     with open(dest_path, "wb") as df:
                         df.write(s_bytes)
+                    os.chmod(dest_path, 0o755 if rel_path.endswith(".sh") else 0o644)
                     restored += 1
             except OSError:
                 pass

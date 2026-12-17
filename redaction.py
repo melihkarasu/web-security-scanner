@@ -82,8 +82,11 @@ _RULES = [
     (re.compile(r"\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{10,255}|\bwhsec_[0-9A-Za-z]{10,255}"), "[REDACTED_STRIPE_KEY]"),
     (re.compile(r"\bsk-ant-[A-Za-z0-9_-]{10,255}"), "[REDACTED_ANTHROPIC_KEY]"),
     (re.compile(r"\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,255}"), "[REDACTED_OPENAI_KEY]"),
+    (re.compile(r"\bnvapi-[A-Za-z0-9_-]{20,255}\b"), "[REDACTED_NVIDIA_API_KEY]"),
     (re.compile(r"\bhf_[A-Za-z0-9]{30,64}\b"), "[REDACTED_HF_TOKEN]"),
     (re.compile(r"\bnpm_[A-Za-z0-9]{36}\b"), "[REDACTED_NPM_TOKEN]"),
+    (re.compile(r"\bsbp_[A-Za-z0-9]{20,255}\b|\bsb_secret_[A-Za-z0-9_-]{16,255}\b"), "[REDACTED_SUPABASE_KEY]"),
+    (re.compile(r"\bSG\.[A-Za-z0-9_-]{16,64}\.[A-Za-z0-9_-]{16,128}\b"), "[REDACTED_SENDGRID_KEY]"),
     (re.compile(r"\b\d{8,10}:AA[0-9A-Za-z_-]{30,64}"), "[REDACTED_TELEGRAM_BOT_TOKEN]"),
     # 6) Bağlantı dizesindeki parola (postgres://kullanici:parola@host)
     (re.compile(r"(?i)\b([a-z][a-z0-9+.-]{1,20}://)([^:/@\s\"'<>]{1,256}):([^@/\s\"'<>]{1,256})@"),
@@ -105,11 +108,17 @@ _RULES = [
                 r"APIKEY|ACCESS_KEY|PRIVATE_KEY|CLIENT_SECRET|CREDENTIALS?)[A-Z0-9_]{0,40}[ \t]{0,4}=[ \t]{0,4})"
                 r"(?![\"'\[])([A-Za-z0-9+/=_\-.:@!#%^&*~]{4,512})(?=[ \t]*(?:#.*)?$)"),
      r"\1" + MASK),
+    # 11) Küçük harfli tırnaksız YAML / INI sır satırları
+    (re.compile(r"(?m)^([ \t]{0,12}(?:api[_-]?key|secret[_-]?key|client[_-]?secret|access[_-]?token|"
+                r"private[_-]?key|password|passwd|db_pass)[ \t]{0,4}[:=][ \t]{0,4})"
+                r"(?![\"'\[\{])([^\s#\"']{6,256})(?=[ \t]*(?:#.*)?$)"),
+     r"\1" + MASK),
 ]
 
 _SENSITIVE_HEADER_NAMES = frozenset((
     "authorization", "proxy-authorization", "x-api-key", "x-auth-token", "x-access-token",
     "x-csrf-token", "x-xsrf-token", "api-key", "apikey", "x-amz-security-token",
+    "x-wss-token", "x-wss-browser-token",
 ))
 _SENSITIVE_KEY_RX = re.compile(r"(?i)^" + _SENSITIVE_KEY + r"$")
 
@@ -154,7 +163,7 @@ def redact_pii(text):
 def redact_obj(obj, _depth=0, include_pii=False):
     """dict/list/str yapılarını özyinelemeli maskeler; orijinal nesneyi DEĞİŞTİRMEZ."""
     if _depth > 50:
-        return obj
+        return "[REDACTED_MAX_DEPTH]"
     if isinstance(obj, str):
         return redact_text(obj, include_pii=include_pii)
     if isinstance(obj, dict):

@@ -53,7 +53,7 @@ BASELINE_JS_VULNS = {
          "cves": ["CVE-2018-14040", "CVE-2018-14042", "CVE-2019-8331"], "summary": "Bootstrap < 3.4.1 data-target / tooltip / popover DOM XSS zafiyeti"},
         {"at_or_above": "4.0.0", "below": "4.3.1", "patched": "4.6.2 / 5.3.3", "severity": "ORTA", "cwe": "CWE-79", "cvss": 6.1,
          "cves": ["CVE-2019-8331"], "summary": "Bootstrap 4.x < 4.3.1 tooltip/popover data-template XSS zafiyeti"},
-        {"at_or_above": "6.0.0", "below": "6.0.1", "patched": "6.0.0-alpha.2 / 5.3.3", "severity": "ORTA", "cwe": "CWE-79", "cvss": 6.1,
+        {"at_or_above": "6.0.0-alpha.0", "below": "6.0.0-alpha.2", "patched": "6.0.0-alpha.2 / 5.3.3", "severity": "ORTA", "cwe": "CWE-79", "cvss": 6.1,
          "cves": ["CVE-2026-141416", "GHSA-hhp5-vh47-5858"],
          "summary": "Bootstrap 6.0.0-alpha.1 Datepicker data-bs-vcp-options özniteliği üzerinden XSS (RetireJS 6f15a3f)"},
     ],
@@ -143,7 +143,7 @@ LIB_EXTRACT_PATTERNS = [
     ("jquery-ui", re.compile(r"jqueryui/(\d+\.\d+\.\d+)/", re.I)),
     ("jquery", re.compile(r"(?<![a-z0-9-])jquery(?:\.slim)?[.-]v?(\d+\.\d+\.\d+)(?:\.min)?\.js", re.I)),
     ("jquery", re.compile(r"/jquery(?:@|/)v?(\d+\.\d+\.\d+)(?:/|\.min|\.js)", re.I)),
-    ("bootstrap", re.compile(r"bootstrap(?:\.bundle)?(?:[.-]|@|/)v?(\d+\.\d+\.\d+)", re.I)),
+    ("bootstrap", re.compile(r"bootstrap(?:\.bundle)?(?:[.-]|@|/)v?(\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)[.-]?\d+)?)", re.I)),
     ("lodash", re.compile(r"lodash(?:\.min)?(?:[.-]|@|/)v?(\d+\.\d+\.\d+)", re.I)),
     ("moment", re.compile(r"moment(?:\.min)?(?:[.-]|@|/)v?(\d+\.\d+\.\d+)", re.I)),
     ("dompurify", re.compile(r"(?:dompurify|purify)(?:\.min)?(?:[.-]|@|/)v?(\d+\.\d+\.\d+)", re.I)),
@@ -163,7 +163,7 @@ LIB_EXTRACT_PATTERNS = [
 BANNER_PATTERNS = [
     ("jquery-ui", re.compile(r"jQuery UI\s*-?\s*v?(\d+\.\d+\.\d+)", re.I)),
     ("jquery", re.compile(r"jQuery\s+JavaScript\s+Library\s+v?(\d+\.\d+\.\d+)|/\*!\s*jQuery\s+v(\d+\.\d+\.\d+)", re.I)),
-    ("bootstrap", re.compile(r"Bootstrap\s+v(\d+\.\d+\.\d+)", re.I)),
+    ("bootstrap", re.compile(r"Bootstrap\s+v(\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)[.-]?\d+)?)", re.I)),
     ("lodash", re.compile(r"lodash\s+(\d+\.\d+\.\d+)|VERSION\s*=\s*['\"](\d+\.\d+\.\d+)['\"].*lodash", re.I)),
     ("i18next", re.compile(r"i18next\s+v?(\d+\.\d+\.\d+)", re.I)),
     ("@waline/client", re.compile(r"@waline/client\s+v?(\d+\.\d+\.\d+)", re.I)),
@@ -176,29 +176,48 @@ BANNER_PATTERNS = [
 ]
 
 
+_PRE_STAGE_ORDER = {"alpha": 0, "a": 0, "beta": 1, "b": 1, "rc": 2}
+
+
 def _parse_ver(v):
     nums = re.findall(r"\d+", str(v or ""))
     return tuple(int(x) for x in nums[:4]) if nums else ()
 
 
+def _parse_semver_key(v):
+    s = str(v or "").strip()
+    m = re.match(r"^v?(\d+(?:\.\d+){0,3})(?:-([A-Za-z0-9.-]+))?", s)
+    if not m:
+        return ()
+    core = tuple(int(x) for x in m.group(1).split("."))
+    while len(core) < 3:
+        core += (0,)
+    pre_raw = m.group(2)
+    if not pre_raw:
+        return (core, 1, ())
+    pre_parts = []
+    for tok in re.split(r"[.-]", pre_raw.lower()):
+        if tok.isdigit():
+            pre_parts.append((0, int(tok)))
+        elif tok in _PRE_STAGE_ORDER:
+            pre_parts.append((1, _PRE_STAGE_ORDER[tok]))
+        else:
+            pre_parts.append((2, tok))
+    return (core, 0, tuple(pre_parts))
+
+
 def _ver_lt(v1, v2):
-    t1, t2 = _parse_ver(v1), _parse_ver(v2)
-    if not t1 or not t2:
+    p1, p2 = _parse_semver_key(v1), _parse_semver_key(v2)
+    if not p1 or not p2:
         return False
-    maxlen = max(len(t1), len(t2))
-    t1 += (0,) * (maxlen - len(t1))
-    t2 += (0,) * (maxlen - len(t2))
-    return t1 < t2
+    return p1 < p2
 
 
 def _ver_gte(v1, v2):
-    t1, t2 = _parse_ver(v1), _parse_ver(v2)
-    if not t1 or not t2:
+    p1, p2 = _parse_semver_key(v1), _parse_semver_key(v2)
+    if not p1 or not p2:
         return False
-    maxlen = max(len(t1), len(t2))
-    t1 += (0,) * (maxlen - len(t1))
-    t2 += (0,) * (maxlen - len(t2))
-    return t1 >= t2
+    return p1 >= p2
 
 
 def fetch_retirejs_db(allow_network=True):
@@ -418,8 +437,10 @@ def scan_file_for_js_cves(rel_path, content, allow_network=False):
     return findings
 
 # ==========================================================================
-# Next.js Resmi Güvenlik Bültenleri (Kasım 2026: v16.4.5 / v15.5.29 + CVE-2025-29927)
-# Kaynak: https://nextjs.org/blog/november-2026-security-release
+# Next.js Resmi Güvenlik Bültenleri (Kasım + 15 Aralık 2026: v16.5.2 / v15.5.31 + CVE-2025-29927)
+# Kaynaklar:
+#   https://nextjs.org/blog/november-2026-security-release
+#   https://nextjs.org/blog/december-2026-security-release
 # ==========================================================================
 NEXTJS_NOV_2026_ADVISORIES = (
     "GHSA-mfr8-8qww-v76h",  # Cross-tenant cache disclosure (unstable_cache + use cache) [High]
@@ -428,6 +449,17 @@ NEXTJS_NOV_2026_ADVISORIES = (
     "GHSA-pc58-hwjq-p385",  # Cross-client response injection via stale compressed Response framing [Medium]
     "GHSA-f3mh-rxg3-f5g2",  # Cookie exposure via x-middleware-set-cookie in Edge routes [Medium]
     "GHSA-7qx7-33qx-rqx2",  # SVG rejection bypass in Image Optimization [Medium]
+)
+
+NEXTJS_DEC_2026_ADVISORIES = (
+    "GHSA-4f2j-f7g9-g3gf",  # Platform credential disclosure via Server Action redirect chains [High]
+    "GHSA-rq6j-fh97-5944",  # Unsafe distDir exposing private build artifacts & keys [High]
+    "GHSA-88fg-wmqf-r2vf",  # Unauthenticated HEAD streaming Route Handler DoS [High]
+    "GHSA-v7pf-f7p7-pj9g",  # Cross-origin Link prefetch XSS [High]
+    "GHSA-8887-pcm3-cj28",  # Image Optimization TIFF DoS [High]
+    "GHSA-7v27-pfr2-q832",  # Image Optimization extreme-aspect PNG DoS [High]
+    "GHSA-v3w4-h9c5-whmh",  # Middleware auth bypass via duplicate query params [Medium]
+    "GHSA-ccxq-p9j9-rxm5",  # Turbopack font fetching CA trust issue [Medium]
 )
 
 def evaluate_nextjs_version(ver_raw):
@@ -470,17 +502,34 @@ def evaluate_nextjs_version(ver_raw):
                 "(GHSA-f3mh-rxg3-f5g2) ve Image Optimization SVG bypass (GHSA-7qx7-33qx-rqx2)"
             ),
         })
+    # 3) 15 Aralık 2026 Güvenlik Bülteni (v15 < 15.5.31 veya v16 < 16.5.2 veya <=14.x)
+    if (major <= 15 and _ver_lt(ver, "15.5.31")) or (major == 16 and _ver_lt(ver, "16.5.2")):
+        patched_dec = "16.5.2" if major >= 16 else "15.5.31"
+        out.append({
+            "rule_id": "NEXT-ADV-007",
+            "severity": "YÜKSEK",
+            "cwe": "CWE-200",
+            "cvss": 8.2,
+            "patched": patched_dec,
+            "cves": list(NEXTJS_DEC_2026_ADVISORIES),
+            "summary": (
+                "Next.js 15 Aralık 2026 Güvenlik Bülteni (6 High, 2 Medium): Server Action yönlendirme zincirinde "
+                "platform kimlik sızıntısı (GHSA-4f2j-f7g9-g3gf), güvensiz distDir ile Server Action anahtar ifşası "
+                "(GHSA-rq6j-fh97-5944), HEAD akış DoS (GHSA-88fg-wmqf-r2vf), cross-origin prefetch XSS "
+                "(GHSA-v7pf-f7p7-pj9g), Image Optimizer TIFF/PNG DoS (GHSA-8887-pcm3-cj28, GHSA-7v27-pfr2-q832)"
+            ),
+        })
     return out
 
 
 def scan_nextjs_advisories_in_file(rel_path, content):
-    """Next.js Kasım 2026 bültenindeki zafiyetli kod desenlerini ve package.json sürümünü denetler."""
+    """Next.js Kasım/Aralık 2026 bültenlerindeki zafiyetli kod desenlerini, distDir'i ve pnpm/next sürümünü denetler."""
     findings = []
     low_path = rel_path.lower().replace("\\", "/")
     base_name = os.path.basename(low_path)
     lines = content.splitlines()
 
-    # A) package.json içinde next bağımlılık sürümü kontrolü
+    # A) package.json içinde next ve pnpm bağımlılık/packageManager sürüm kontrolü
     if base_name == "package.json":
         try:
             pkg = json.loads(content)
@@ -497,9 +546,14 @@ def scan_nextjs_advisories_in_file(rel_path, content):
                         break
                 for adv in evaluate_nextjs_version(raw_v):
                     cve_str = ", ".join(adv["cves"][:4])
+                    cat = (
+                        "Next.js Güvenliği (Aralık 2026 Bülteni)"
+                        if adv["rule_id"] == "NEXT-ADV-007"
+                        else "Next.js Güvenliği (Kasım 2026 Bülteni)"
+                    )
                     findings.append({
                         "rule_id": adv["rule_id"],
-                        "category": "Next.js Güvenliği (Kasım 2026 Bülteni)",
+                        "category": cat,
                         "severity": adv["severity"],
                         "cwe": adv["cwe"],
                         "cvss": adv["cvss"],
@@ -509,6 +563,40 @@ def scan_nextjs_advisories_in_file(rel_path, content):
                         "match": f'"next": "{raw_v}"',
                         "description": adv["summary"],
                         "fix": f"Next.js bağımlılığını yamalı sürüme yükseltin: npm install next@{adv['patched']}",
+                        "analyzer": "nextjs_advisory",
+                        "verified": True,
+                    })
+
+            # pnpm CVE-2026-145650 (12.0.0 <= v < 12.10.0, CVSS 10.0 Path Traversal / RCE)
+            pnpm_candidates = []
+            pm = pkg.get("packageManager")
+            if isinstance(pm, str):
+                pm_m = re.match(r"^pnpm@(\d+\.\d+\.\d+)", pm.strip())
+                if pm_m:
+                    pnpm_candidates.append((pm, pm_m.group(1), '"packageManager"'))
+            if "pnpm" in deps:
+                dep_m = re.search(r"(\d+\.\d+\.\d+)", str(deps["pnpm"]))
+                if dep_m:
+                    pnpm_candidates.append((str(deps["pnpm"]), dep_m.group(1), '"pnpm"'))
+            for raw_p, ver_p, marker_p in pnpm_candidates:
+                if _ver_gte(ver_p, "12.0.0") and _ver_lt(ver_p, "12.10.0"):
+                    line_p = next((i for i, l in enumerate(lines, 1) if marker_p in l), 1)
+                    findings.append({
+                        "rule_id": "PNPM-CVE-2026-145650",
+                        "category": "Tedarik Zinciri (pnpm CVE-2026-145650)",
+                        "severity": "KRİTİK",
+                        "cwe": "CWE-22",
+                        "cvss": 10.0,
+                        "title": f"CVE-2026-145650 (CVSS 10.0 Kritik): Zafiyetli pnpm Sürümü pnpm@{raw_p} (< 12.10.0)",
+                        "file": rel_path,
+                        "line": line_p,
+                        "match": raw_p,
+                        "description": (
+                            "Aralık 2026 Kritik Bülteni (CVE-2026-145650, CVSS 10.0): pnpm 12.0.0–12.9.x sürümlerinde "
+                            "enable-global-virtual-store=true açıkken paket version dizisindeki path traversal (../) "
+                            "ile depo dışına keyfi dosya yazma ve RCE tetiklenebilir."
+                        ),
+                        "fix": "pnpm sürümünü 12.10.0 veya üzerine güncelleyin: corepack use pnpm@12.10.0",
                         "analyzer": "nextjs_advisory",
                         "verified": True,
                     })
@@ -591,7 +679,7 @@ def scan_nextjs_advisories_in_file(rel_path, content):
                     "analyzer": "nextjs_advisory",
                     "verified": True,
                 })
-        if base_name.startswith("next.config.") and re.search(r"(cacheComponents|dynamicIO)\s*:\s*true", content):
+        if base_name.startswith("next.config.") and re.search(r"\b(cacheComponents|dynamicIO)\s*:\s*true\b", content):
             line_no = next((i for i, l in enumerate(lines, 1) if "cacheComponents" in l or "dynamicIO" in l), 1)
             findings.append({
                 "rule_id": "NEXT-ADV-006",
@@ -608,6 +696,29 @@ def scan_nextjs_advisories_in_file(rel_path, content):
                 "analyzer": "nextjs_advisory",
                 "verified": True,
             })
+        if base_name.startswith("next.config."):
+            m_dist = re.search(r"""\bdistDir\s*:\s*(['"])(?:\./)?(public(?:/[^'"]*)?|\.?/?)\1""", content, re.I)
+            if m_dist:
+                line_no = next((i for i, l in enumerate(lines, 1) if "distDir" in l), 1)
+                findings.append({
+                    "rule_id": "NEXT-ADV-008",
+                    "category": "Next.js Güvenliği (Aralık 2026 Bülteni)",
+                    "severity": "YÜKSEK",
+                    "cwe": "CWE-538",
+                    "cvss": 8.1,
+                    "title": "GHSA-rq6j-fh97-5944: Güvensiz next.config distDir İçinde Özel Derleme/Anahtar İfşası Riski",
+                    "file": rel_path,
+                    "line": line_no,
+                    "match": m_dist.group(0)[:100],
+                    "description": (
+                        "Next.js 15 Aralık 2026 Bülteni (GHSA-rq6j-fh97-5944): Statik olarak sunulan bir dizinle "
+                        "(ör. public/ veya proje kökü) çakışan özel distDir ayarı, Server Action şifreleme "
+                        "anahtarları dahil özel sunucu derleme artefaktlarını internete sızdırabilir."
+                    ),
+                    "fix": "distDir değerini statik olarak sunulmayan özel bir dizine (varsayılan .next) taşıyın ve Next.js v16.5.2 / v15.5.31'e yükseltin.",
+                    "analyzer": "nextjs_advisory",
+                    "verified": True,
+                })
     return findings
 
 

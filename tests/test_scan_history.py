@@ -56,11 +56,14 @@ class ScanHistoryTests(unittest.TestCase):
 
     def test_secrets_masked_before_storage(self):
         r = sh.record_scan("active", "http://s.test/", [fnd("Çerez", evidence="Set-Cookie: session=SUPERSECRET123; HttpOnly")])
-        raw = sqlite3.connect(os.environ["WSS_HISTORY_DB"]).execute("SELECT findings_json FROM scans").fetchone()[0]
+        with sqlite3.connect(os.environ["WSS_HISTORY_DB"]) as conn:
+            raw = conn.execute("SELECT findings_json FROM scans").fetchone()[0]
+        conn.close()
         self.assertNotIn("SUPERSECRET123", raw)
         self.assertIn("REDACTED", raw)
         self.assertIsNotNone(sh.get_scan(r["scan_id"]))
 
+    @unittest.skipIf(os.name == "nt", "POSIX dosya izinleri Windows'ta uygulanmaz")
     def test_file_permissions(self):
         sh.record_scan("active", "http://p.test/", [])
         path = os.environ["WSS_HISTORY_DB"]
@@ -81,9 +84,9 @@ class ScanHistoryTests(unittest.TestCase):
 
     def test_retention_prunes_old_scans(self):
         r = sh.record_scan("active", "http://r.test/", [fnd("A")])
-        conn = sqlite3.connect(os.environ["WSS_HISTORY_DB"])
-        conn.execute("UPDATE scans SET created_at = ? WHERE id = ?", (int(time.time()) - 40 * 86400, r["scan_id"]))
-        conn.commit()
+        with sqlite3.connect(os.environ["WSS_HISTORY_DB"]) as conn:
+            conn.execute("UPDATE scans SET created_at = ? WHERE id = ?", (int(time.time()) - 40 * 86400, r["scan_id"]))
+            conn.commit()
         conn.close()
         self.assertEqual(sh.prune(), 1)
         self.assertIsNone(sh.get_scan(r["scan_id"]))

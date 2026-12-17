@@ -8,6 +8,7 @@ Yalnızca Python 3 standart kütüphanesi kullanır.
 """
 
 from datetime import datetime, timezone
+import re
 
 from ai_orchestrator import evaluate_triage_gate, correlate_security_chains
 from redaction import sanitize_evidence
@@ -42,7 +43,7 @@ def map_finding_to_vrt(finding):
     """Bulguyu Bugcrowd VRT önceliği (P1-P5), kategori ve tahmini CVSS v3.1 skoruna eşler."""
     text = " ".join(str(finding.get(k) or "") for k in ("rule_id", "category", "title", "cwe")).lower()
     for keywords, result in _VRT_MAP:
-        if any(kw in text for kw in keywords):
+        if any(re.search(r"(?<![a-z0-9-])" + re.escape(kw) + r"(?![a-z0-9])", text) for kw in keywords):
             return {"vrt_priority": result[0], "vrt_category": result[1], "cvss_estimate": result[2]}
     sev = str(finding.get("severity") or "ORTA").upper()
     prio, cat, score = _SEV_FALLBACK.get(sev, ("P5", "Informational", 0.0))
@@ -145,3 +146,60 @@ def export_executive_markdown(target, findings, scope_policy=None, regressions=N
         lines.append("1. Öncelikli olarak P1 ve P2 seviyesindeki bulguların düzeltilmesi önerilir.")
     lines.append("")
     return "\n".join(lines)
+
+
+def export_sarif_with_fixes(target, findings, verified_patches=None):
+    """SARIF 2.1.0 belgesi uretir ve dogrulanmis otomatik yamalari standart 'fixes' alanina ekler."""
+    patches_by_key = {}
+    for p in (verified_patches or []):
+        if isinstance(p, dict) and p.get("verified") and isinstance(p.get("sarif_fix"), dict):
+            key = (str(p.get("rule_id") or ""), str(p.get("file") or ""), int(p.get("patched_line") or 0))
+            patches_by_key[key] = p["sarif_fix"]
+
+    sev_map = {"KRİTİK": "error", "YÜKSEK": "error", "ORTA": "warning", "DÜŞÜK": "note", "BİLGİ": "note"}
+    rules = {}
+    results = []
+    for raw in (findings or []):
+        f = sanitize_evidence(raw)
+        rid = str(f.get("rule_id") or f.get("test") or "WSS-FINDING")
+        if rid not in rules:
+            rules[rid] = {
+                "id": rid,
+                "name": str(f.get("title") or rid)[:120],
+                "shortDescription": {"text": str(f.get("title") or rid)[:200]},
+                "properties": {"cwe": str(f.get("cwe") or "-")},
+            }
+        uri = str(f.get("file") or f.get("url") or str(target) or "target")
+        lineno = max(1, int(f.get("line") or 1)) if f.get("line") else 1
+        res_entry = {
+            "ruleId": rid,
+            "level": sev_map.get(str(f.get("severity") or "ORTA").upper(), "warning"),
+            "message": {"text": f"{f.get('title', rid)} — {str(f.get('evidence') or f.get('fix') or '')[:300]}"},
+            "locations": [{
+                "physicalLocation": {
+                    "artifactLocation": {"uri": uri},
+                    "region": {"startLine": lineno},
+                }
+            }],
+        }
+        fix_obj = patches_by_key.get((rid, str(f.get("file") or ""), int(f.get("line") or 0)))
+        if not fix_obj and isinstance(f.get("sarif_fix"), dict):
+            fix_obj = f["sarif_fix"]
+        if fix_obj:
+            res_entry["fixes"] = [fix_obj]
+        results.append(res_entry)
+
+    return {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {
+                "driver": {
+                    "name": "Web Security Scanner",
+                    "version": "2.2.0",
+                    "rules": list(rules.values()),
+                }
+            },
+            "results": results,
+        }],
+    }

@@ -61,5 +61,32 @@ class TestHarAnalyzer(unittest.TestCase):
         self.assertIn("HAR-CORS-001", rule_ids)
         self.assertIn("HAR-SHADOW-001", rule_ids)
 
+    def test_har_cors_suffix_bypass_detected(self):
+        har = {
+            "log": {
+                "entries": [
+                    {
+                        "request": {
+                            "method": "GET",
+                            "url": "https://example.com/api/me",
+                            "headers": [{"name": "Origin", "value": "https://evilexample.com"}]
+                        },
+                        "response": {
+                            "status": 200,
+                            "headers": [
+                                {"name": "Access-Control-Allow-Origin", "value": "https://evilexample.com"},
+                                {"name": "Access-Control-Allow-Credentials", "value": "true"},
+                                {"name": "Content-Type", "value": "application/json"}
+                            ],
+                            "content": {"text": '{"ok": true}'}
+                        }
+                    }
+                ]
+            }
+        }
+        res = analyze_har_data(har)
+        rule_ids = {f["rule_id"] for f in res["findings"]}
+        self.assertIn("HAR-CORS-002", rule_ids)
+
 if __name__ == "__main__":
     unittest.main()

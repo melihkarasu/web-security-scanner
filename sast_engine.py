@@ -305,9 +305,11 @@ def _get_git_diff_files(root_path, diff_base="HEAD"):
     """Git diff / PR artımlı tarama modu (sc-diff-report) için değişen dosyaları döndürür."""
     changed = set()
     base = (diff_base or "HEAD").strip()
+    if not re.fullmatch(r"[A-Za-z0-9._/~^@:{}-]{1,128}", base) or base.startswith("-"):
+        return changed
     try:
         out = subprocess.run(
-            ["git", "-C", root_path, "diff", "--name-only", base],
+            ["git", "-C", root_path, "diff", "--name-only", base, "--"],
             capture_output=True, text=True, timeout=10
         )
         if out.returncode == 0:
@@ -428,6 +430,11 @@ def _build_security_check_artifacts(root_path, findings, deps_result, files_list
     cov_md += "|---|---|---|---|---|---|---|---|---|\n"
     for row in ledger:
         cov_md += f"| {row['coverage_id']} | {row['surface']} | {row['boundary']} | {row['subsystem']} | {row['attack_class']} | `{row['starting_paths']}` | `{row['status']}` | {row['evidence']} | {row['gap'] or '-'} |\n"
+    dep_errors = (deps_result or {}).get("errors") or []
+    if dep_errors:
+        cov_md += "\n### Dependency Check Gaps / Errors\n\n"
+        for derr in dep_errors[:20]:
+            cov_md += f"- ⚠️ `{str(derr)[:160]}`\n"
 
     # 3) dependency-audit.md
     dep_md = "# Supply Chain & Dependency Audit (`dependency-audit.md`)\n\n"
@@ -650,6 +657,25 @@ def sast_scan_directory(root_path, profile="standard", scope_mode="full", diff_b
         profile, scope_mode, diff_base
     )
 
+    try:
+        import reachability_engine
+        reach = reachability_engine.correlate_reachability(root_path, findings)
+        reach_summary = {
+            "routes_found": reach.get("routes_found", 0),
+            "reachable_count": reach.get("reachable_count", 0),
+            "internal_count": reach.get("internal_count", 0),
+            "unreachable_count": reach.get("unreachable_count", 0),
+            "priority_dast_targets": reach.get("priority_dast_targets", [])[:15],
+        }
+    except Exception:
+        reach_summary = {"routes_found": 0, "reachable_count": 0, "priority_dast_targets": []}
+
+    try:
+        import iac_cicd_auditor
+        iac_res = iac_cicd_auditor.audit_iac_directory(root_path)
+    except Exception:
+        iac_res = {"findings": [], "files_checked": 0, "summary": {}}
+
     return {
         "success": True,
         "root": root_path,
@@ -681,7 +707,11 @@ def sast_scan_directory(root_path, profile="standard", scope_mode="full", diff_b
             "verified_pct": round(verified_count * 100.0 / max(1, len(findings)), 1)
         },
         "findings": findings,
-        "security_check": sc_artifacts
+        "security_check": sc_artifacts,
+        "reachability": reach_summary,
+        "iac_audit": iac_res,
+        "_scanned_files": scanned_files_list,
+        "_skipped_files": skipped_files_ledger,
     }
 
 # =============================================================
@@ -1146,16 +1176,24 @@ def run_ai_sast_audit(root_path, ai_config, profile="standard", scope_mode="full
     except Exception as e:
         deps_res = {"analyzed": False, "error": str(e)[:200]}
 
-    # Öncelikli kaynak dosyalarından (entry points + bulgu içeren dosyalar) kod kesitleri topla
+    # Öncelikli kaynak dosyalarından (bulgulu dosyalar + entry points + genel taranan dosyalar) kod kesitleri topla
     sc = sast_res.get("security_check") or {}
+    scanned_files = list(sast_res.get("_scanned_files") or [])
+    skipped_files = list(sast_res.get("_skipped_files") or [])
     candidate_files = []
     for f in (sast_res.get("findings") or []):
         fp = f.get("file")
         if fp and fp not in candidate_files:
             candidate_files.append(fp)
     for ep in (sc.get("entry_points") or []):
-        if ep not in candidate_files:
+        if ep and ep not in candidate_files:
             candidate_files.append(ep)
+    if len(candidate_files) < 4:
+        for sf in scanned_files:
+            if sf and sf not in candidate_files:
+                candidate_files.append(sf)
+            if len(candidate_files) >= 8:
+                break
 
     code_excerpts = []
     for rel in candidate_files[:8]:
@@ -1171,6 +1209,7 @@ def run_ai_sast_audit(root_path, ai_config, profile="standard", scope_mode="full
 
     connector = AIProviderFactory.create_connector(ai_config or {})
     phases_log = []
+    errors = []
 
     # PHASE 1: RECON
     recon_prompt = (
@@ -1197,51 +1236,62 @@ def run_ai_sast_audit(root_path, ai_config, profile="standard", scope_mode="full
         f"Recon:\n{recon_out[:1500]}\nStatic Findings:\n{json.dumps((sast_res.get('findings') or [])[:15], ensure_ascii=False)[:2500]}\n"
         f"Code Excerpts:\n{json.dumps(code_excerpts, ensure_ascii=False)[:5000]}"
     )
-    hunt_res = connector.chat_json(hunt_prompt, want="list") if hasattr(connector, "chat_json") else {"data": None}
-    candidates = hunt_res.get("data") or []
-    if not isinstance(candidates, list):
+    hunt_res = connector.chat_json(hunt_prompt, want="list") if hasattr(connector, "chat_json") else {"data": None, "ok": False, "raw": ""}
+    if not hunt_res.get("ok") and _is_llm_error(hunt_res.get("raw", "")):
+        err_msg = f"Phase 2 (HUNT) LLM hatası: {str(hunt_res.get('raw', ''))[:200]}"
+        errors.append(err_msg)
+        phases_log.append({"phase": "HUNT", "summary": err_msg})
         candidates = []
-    candidates = [c for c in candidates if isinstance(c, dict)][:6]
-    phases_log.append({"phase": "HUNT", "summary": f"{len(candidates)} semantik aday tespit edildi."})
+    else:
+        candidates = hunt_res.get("data") or []
+        if not isinstance(candidates, list):
+            candidates = []
+        candidates = [c for c in candidates if isinstance(c, dict)][:6]
+        phases_log.append({"phase": "HUNT", "summary": f"{len(candidates)} semantik aday tespit edildi."})
 
     # PHASE 3: VERIFY (Adversarial verifier — confirmed / needs_validation / rejected)
-    verify_prompt = (
-        "You are Phase 3 (ADVERSARIAL VERIFIER) of the security-check pipeline. "
-        "Try to disprove each candidate below using the code excerpts. Classify each into EXACTLY one verdict:\n"
-        "- 'confirmed': complete source trace and boundary failure proven in code.\n"
-        "- 'needs_validation': concrete lead, but depends on unseen runtime/deployment config.\n"
-        "- 'rejected': disproved by existing guard, unreachable path, or false positive.\n"
-        "Reply ONLY with a JSON array:\n"
-        '[{"id": "AI-CAND-1", "verdict": "confirmed|needs_validation|rejected", "rationale": "...", "validation_step": "..."}]\n\n'
-        f"Candidates:\n{json.dumps(candidates, ensure_ascii=False)}\n"
-        f"Code Excerpts:\n{json.dumps(code_excerpts[:5], ensure_ascii=False)[:4000]}"
-    )
-    ver_res = connector.chat_json(verify_prompt, want="list") if hasattr(connector, "chat_json") else {"data": None}
-    verdicts = ver_res.get("data") or []
-    verdict_map = {v.get("id"): v for v in (verdicts or []) if isinstance(v, dict) and v.get("id")}
-
     ai_confirmed = []
     ai_needs_val = []
     ai_rejected = []
-    for c in candidates:
-        v = verdict_map.get(c.get("id"), {})
-        verdict = (v.get("verdict") or "needs_validation").lower().strip()
-        if verdict not in ("confirmed", "needs_validation", "rejected"):
-            verdict = "needs_validation"
-        c["verdict"] = verdict
-        c["rationale"] = v.get("rationale") or ""
-        c["validation_step"] = v.get("validation_step") or ""
-        if verdict == "confirmed":
-            ai_confirmed.append(c)
-        elif verdict == "rejected":
-            ai_rejected.append(c)
-        else:
-            ai_needs_val.append(c)
+    if not candidates:
+        phases_log.append({"phase": "VERIFY", "summary": "Aday bulunmadığı için doğrulama adımı atlandı."})
+    else:
+        verify_prompt = (
+            "You are Phase 3 (ADVERSARIAL VERIFIER) of the security-check pipeline. "
+            "Try to disprove each candidate below using the code excerpts. Classify each into EXACTLY one verdict:\n"
+            "- 'confirmed': complete source trace and boundary failure proven in code.\n"
+            "- 'needs_validation': concrete lead, but depends on unseen runtime/deployment config.\n"
+            "- 'rejected': disproved by existing guard, unreachable path, or false positive.\n"
+            "Reply ONLY with a JSON array:\n"
+            '[{"id": "AI-CAND-1", "verdict": "confirmed|needs_validation|rejected", "rationale": "...", "validation_step": "..."}]\n\n'
+            f"Candidates:\n{json.dumps(candidates, ensure_ascii=False)}\n"
+            f"Code Excerpts:\n{json.dumps(code_excerpts[:5], ensure_ascii=False)[:4000]}"
+        )
+        ver_res = connector.chat_json(verify_prompt, want="list") if hasattr(connector, "chat_json") else {"data": None, "ok": False, "raw": ""}
+        if not ver_res.get("ok") and _is_llm_error(ver_res.get("raw", "")):
+            errors.append(f"Phase 3 (VERIFY) LLM hatası: {str(ver_res.get('raw', ''))[:200]}")
+        verdicts = ver_res.get("data") or []
+        verdict_map = {v.get("id"): v for v in (verdicts or []) if isinstance(v, dict) and v.get("id")}
 
-    phases_log.append({
-        "phase": "VERIFY",
-        "summary": f"Doğrulama tamamlandı: {len(ai_confirmed)} confirmed, {len(ai_needs_val)} needs_validation, {len(ai_rejected)} rejected."
-    })
+        for c in candidates:
+            v = verdict_map.get(c.get("id"), {})
+            verdict = (v.get("verdict") or "needs_validation").lower().strip()
+            if verdict not in ("confirmed", "needs_validation", "rejected"):
+                verdict = "needs_validation"
+            c["verdict"] = verdict
+            c["rationale"] = v.get("rationale") or ""
+            c["validation_step"] = v.get("validation_step") or ""
+            if verdict == "confirmed":
+                ai_confirmed.append(c)
+            elif verdict == "rejected":
+                ai_rejected.append(c)
+            else:
+                ai_needs_val.append(c)
+
+        phases_log.append({
+            "phase": "VERIFY",
+            "summary": f"Doğrulama tamamlandı: {len(ai_confirmed)} confirmed, {len(ai_needs_val)} needs_validation, {len(ai_rejected)} rejected."
+        })
 
     # PHASE 4: REPORT
     report_prompt = (
@@ -1253,14 +1303,15 @@ def run_ai_sast_audit(root_path, ai_config, profile="standard", scope_mode="full
     )
     report_md = connector.chat(report_prompt)
     if _is_llm_error(report_md):
+        errors.append(f"Phase 4 (REPORT) LLM hatası: {report_md[:200]}")
         report_md = ""
     phases_log.append({"phase": "REPORT", "summary": f"Nihai rapor üretildi ({len(report_md)} karakter)."})
 
-    # Artefaktları güncelle (bağımlılık + AI bulguları dahil)
+    # Artefaktları güncelle (bağımlılık + gerçek taranan/atlanan dosyalar + AI bulguları dahil)
     sc_full = _build_security_check_artifacts(
         root_path, sast_res.get("findings") or [], deps_res,
-        [r["Starting paths"] if isinstance(r, dict) and "Starting paths" in r else "" for r in []] or candidate_files,
-        [], profile, scope_mode, diff_base
+        scanned_files or candidate_files,
+        skipped_files, profile, scope_mode, diff_base
     )
     sc_full["findings_record"]["confirmed"].extend(ai_confirmed)
     sc_full["findings_record"]["needs_validation"].extend(ai_needs_val)
@@ -1268,6 +1319,7 @@ def run_ai_sast_audit(root_path, ai_config, profile="standard", scope_mode="full
     if report_md:
         sc_full["security_report_md"] = report_md + "\n\n---\n\n" + sc_full["security_report_md"]
 
+    telemetry = connector.get_telemetry() if hasattr(connector, "get_telemetry") else []
     return {
         "success": True,
         "root": root_path,
@@ -1282,6 +1334,8 @@ def run_ai_sast_audit(root_path, ai_config, profile="standard", scope_mode="full
         "security_check": sc_full,
         "sast": sast_res,
         "dependencies": deps_res,
+        "telemetry": telemetry,
+        "errors": errors,
     }
 
 
@@ -1289,6 +1343,7 @@ def run_ai_sast_audit(root_path, ai_config, profile="standard", scope_mode="full
 # Resmi PHP 2026 Güvenlik Bülteni (https://www.php.net/archive/2026.php) Çözüm & Yapılandırma Motoru
 # =============================================================
 PHP_PATCHED_VERSIONS = {
+    "8.6": "8.6.0",
     "8.5": "8.5.13",
     "8.4": "8.4.28",
     "8.3": "8.3.37",
@@ -1329,11 +1384,19 @@ def remediate_php_advisory_directory(root_path, apply_fixes=True):
     actions = []
     ts = time.strftime("%Y%m%d-%H%M%S")
 
+    root_real = os.path.realpath(root_path)
     for dirpath, dirnames, filenames in os.walk(root_path):
-        dirnames[:] = [d for d in dirnames if d not in SAST_SKIP_DIRS]
+        dirnames[:] = [d for d in dirnames if d not in SAST_SKIP_DIRS and not os.path.islink(os.path.join(dirpath, d))]
         for fn in filenames:
             low = fn.lower()
             fpath = os.path.join(dirpath, fn)
+            if os.path.islink(fpath):
+                continue
+            try:
+                if os.path.commonpath([root_real, os.path.realpath(fpath)]) != root_real:
+                    continue
+            except (ValueError, OSError):
+                continue
             rel_path = os.path.relpath(fpath, root_path)
 
             # 1) Birincil Çözüm: Dockerfile içinde resmi PHP imaj sürümü yükseltme (8.5.13 / 8.4.28 / 8.3.37 / 8.2.36)
@@ -1453,12 +1516,11 @@ NODE_PATCHED_VERSIONS = {
 
 NODE_OFFICIAL_ADVISORY_URL = "https://nodejs.org/tr/blog/vulnerability/october-2026-security-releases"
 
-# Resmi Node.js Aralık 2026 Güvenlik Bülteni (https://nodejs.org/tr/blog/vulnerability/december-2026-security-releases) — PLACEHOLDER
-# CVE'ler 9 Aralık 2026'da yayınlanacak. Versiyonlar yayınlandığında güncellenecek.
+# Resmi Node.js Aralık 2026 Güvenlik Bülteni (https://nodejs.org/tr/blog/vulnerability/december-2026-security-releases)
 NODE_DEC_2026_PATCHED_VERSIONS = {
-    "26": "26.14.0",   # Duyurulan LTS sürümü
-    "24": "24.24.0",   # Tahmini LTS sürümü (yayınlandığında güncellenecek)
-    "22": "22.24.0",   # Tahmini LTS sürümü (yayınlandığında güncellenecek)
+    "26": "26.15.0",   # 9 Aralık 2026 güvenlik sürümü (CVE-2026-143941..143948)
+    "24": "24.24.0",   # 9 Aralık 2026 LTS güvenlik sürümü
+    "22": "22.24.0",   # 9 Aralık 2026 LTS güvenlik sürümü
 }
 
 NODE_DEC_2026_ADVISORY_URL = "https://nodejs.org/tr/blog/vulnerability/december-2026-security-releases"
@@ -1479,11 +1541,19 @@ def remediate_node_advisory_directory(root_path, apply_fixes=True):
     PATCHED_VERSIONS = NODE_DEC_2026_PATCHED_VERSIONS
     ADVISORY_URL = NODE_DEC_2026_ADVISORY_URL
 
+    root_real = os.path.realpath(root_path)
     for dirpath, dirnames, filenames in os.walk(root_path):
-        dirnames[:] = [d for d in dirnames if d not in SAST_SKIP_DIRS]
+        dirnames[:] = [d for d in dirnames if d not in SAST_SKIP_DIRS and not os.path.islink(os.path.join(dirpath, d))]
         for fn in filenames:
             low = fn.lower()
             fpath = os.path.join(dirpath, fn)
+            if os.path.islink(fpath):
+                continue
+            try:
+                if os.path.commonpath([root_real, os.path.realpath(fpath)]) != root_real:
+                    continue
+            except (ValueError, OSError):
+                continue
             rel_path = os.path.relpath(fpath, root_path)
 
             # 1) Dockerfile / Containerfile içinde FROM node:... imaj sürümü yükseltme
@@ -1552,7 +1622,7 @@ def remediate_node_advisory_directory(root_path, apply_fixes=True):
         "actions": actions,
         "primary_solution": {
             "summary": f"Node.js çalışma ortamını resmi v{PATCHED_VERSIONS['26']}, v{PATCHED_VERSIONS['24']} (LTS) veya v{PATCHED_VERSIONS['22']} (LTS) sürümüne yükseltin (EOL sürümlerden LTS dalına geçin) ve tüm Node.js süreçlerini yeniden başlatın.",
-            "nvm_fnm": "nvm install 24.22.1 && nvm alias default 24.22.1 && pm2 restart all --update-env",
-            "docker": "FROM node:24.22.1-bookworm-slim (veya node:22.23.4-bookworm-slim / node:26.12.1-bookworm-slim)",
+            "nvm_fnm": f"nvm install {PATCHED_VERSIONS['24']} && nvm alias default {PATCHED_VERSIONS['24']} && pm2 restart all --update-env",
+            "docker": f"FROM node:{PATCHED_VERSIONS['24']}-bookworm-slim (veya node:{PATCHED_VERSIONS['22']}-bookworm-slim / node:{PATCHED_VERSIONS['26']}-bookworm-slim)",
         },
     }

@@ -49,6 +49,8 @@ class TestScopePolicy(unittest.TestCase):
         self.assertTrue(policy.is_allowed("https://auth.target.com/login")[0])
         self.assertFalse(policy.is_allowed("https://payment.target.com/pay")[0])
         self.assertFalse(policy.is_allowed("https://api.target.com/admin/internal")[0])
+        self.assertFalse(policy.is_allowed("https://api.target.com/%61dmin/internal")[0])
+        self.assertFalse(policy.is_allowed("https://api.target.com/public/../admin/internal")[0])
 
 if __name__ == "__main__":
     unittest.main()

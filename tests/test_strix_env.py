@@ -52,5 +52,20 @@ class StrixProviderMappingTests(unittest.TestCase):
         self.assertEqual(env["LLM_API_BASE"], "https://api.openai.com/v1")
 
 
+    def test_nvidia_nim(self):
+        key = _k("nvapi", "unit", "test", "nvidia")
+        env = se.build_strix_env({"provider": "nvidia", "model": "meta/llama-3.3-70b-instruct", "api_key": key})
+        self.assertEqual(env["STRIX_LLM"], "nvidia_nim/meta/llama-3.3-70b-instruct")
+        self.assertEqual(env["NVIDIA_NIM_API_KEY"], key)
+        self.assertEqual(env["NVIDIA_API_KEY"], key)
+        self.assertEqual(env["LLM_API_KEY"], key)
+        self.assertEqual(env["LLM_API_BASE"], "https://integrate.api.nvidia.com/v1")
+        self.assertEqual(env["NVIDIA_NIM_API_BASE"], "https://integrate.api.nvidia.com/v1")
+
+    def test_nvidia_nim_requires_key(self):
+        with self.assertRaises(ValueError):
+            se.build_strix_env({"provider": "nvidia", "model": "meta/llama-3.3-70b-instruct"})
+
+
 if __name__ == "__main__":
     unittest.main()

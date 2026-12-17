@@ -9,6 +9,7 @@ Görevleri:
 3. Yalnızca 127.0.0.1 üzerinde dinler; dış ağlara veya internete açık proxy oluşturmaz.
 """
 
+import html as _html
 import sys
 import os
 import json
@@ -18,7 +19,7 @@ import socket
 import urllib.request
 import urllib.parse
 import urllib.error
-from http.server import HTTPServer, ThreadingHTTPServer, SimpleHTTPRequestHandler
+from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 import webbrowser
 import threading
 import time
@@ -31,6 +32,7 @@ from ai_orchestrator import AIOrchestrator
 from ai_connector import AIProviderFactory
 from redaction import redact_text
 from ai_jobs import AIJobManager, JobLimitError
+from safety_guard import check_target_ip_safety
 import scan_history
 import security_assistant
 import threat_intel
@@ -41,9 +43,16 @@ from strix_engine import STRIX_MANAGER, strix_capabilities
 HOST = os.environ.get("HOST", "127.0.0.1")
 DEFAULT_PORT = int(os.environ.get("PORT", "8765"))
 NO_BROWSER = os.environ.get("NO_BROWSER", "0").lower() in ("1", "true", "yes")
-EDITION = "lite" if ("--lite" in sys.argv or os.environ.get("WSS_EDITION", "").lower() == "lite") else "full"
-USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 WebSecurityScanner/1.0"
+if "--full" in sys.argv:
+    EDITION = "full"
+elif "--lite" in sys.argv or os.environ.get("WSS_EDITION", "").lower() == "lite":
+    EDITION = "lite"
+else:
+    EDITION = "full"
+SERVER_VERSION = "2.2.0"
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 WebSecurityScanner/2.2"
 TIMEOUT_SECONDS = 8
+MAX_JSON_BODY = 2 * 1024 * 1024
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # --- Yerel API güvenliği (PentAGI'nin Bearer token yaklaşımının yerel uyarlaması) ---
@@ -66,6 +75,21 @@ THREAT_INTEL_DEFAULT = os.environ.get("WSS_THREAT_INTEL", "0").strip().lower() i
 REAL_BROWSER_DEFAULT = headless_browser.browser_enabled_default()
 
 
+def _safe_urlopen(req, timeout=TIMEOUT_SECONDS):
+    """Yönlendirmelerde de şema ve SSRF IP güvenliğini kontrol ederek URL açar."""
+    class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, r, fp, code, msg, headers, newurl):
+            parts = urllib.parse.urlparse(newurl)
+            if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+                raise urllib.error.HTTPError(newurl, code, "Güvensiz yönlendirme şeması engellendi", headers, fp)
+            ok_ip, reason = check_target_ip_safety(parts.hostname, parts.port or (443 if parts.scheme == "https" else 80))
+            if not ok_ip:
+                raise urllib.error.HTTPError(newurl, code, f"SSRF yönlendirmesi engellendi: {reason}", headers, fp)
+            return super().redirect_request(r, fp, code, msg, headers, newurl)
+    opener = urllib.request.build_opener(_SafeRedirectHandler())
+    return opener.open(req, timeout=timeout)
+
+
 def _flag(value):
     return str(value or "").strip().lower() in ("1", "true", "yes", "on")
 
@@ -82,6 +106,14 @@ class ScannerHTTPHandler(SimpleHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+            "font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; "
+            "connect-src 'self' https://cloudflare-dns.com https://dns.google; "
+            "object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+        )
         super().end_headers()
 
     # ------------------------------------------------------------------
@@ -100,7 +132,7 @@ class ScannerHTTPHandler(SimpleHTTPRequestHandler):
         """Host (tüm istekler) + köken, oturum anahtarı ve yöntem (/api/*) kontrolleri. Geçerse True döner."""
         path = urllib.parse.urlparse(self.path).path
         hostname = self._request_hostname()
-        if hostname is not None and hostname not in ALLOWED_HOSTNAMES:
+        if not hostname or hostname not in ALLOWED_HOSTNAMES:
             self.send_json({"success": False, "error": "GECERSIZ_HOST",
                             "message": "İstek yalnızca yerel adreslerden (127.0.0.1 / localhost) kabul edilir "
                                        "(DNS rebinding koruması). Gerekirse WSS_ALLOWED_HOSTS ile ekleyin."}, status=403)
@@ -147,6 +179,17 @@ class ScannerHTTPHandler(SimpleHTTPRequestHandler):
             return True
         return len(segments) == 1 and segments[0].lower().endswith(STATIC_ALLOWED_ROOT_EXT)
 
+    def translate_path(self, path):
+        resolved = super().translate_path(path)
+        app_real = os.path.realpath(APP_DIR)
+        res_real = os.path.realpath(resolved)
+        try:
+            if os.path.commonpath([app_real, res_real]) != app_real:
+                return os.path.join(app_real, "__forbidden_symlink__")
+        except ValueError:
+            return os.path.join(app_real, "__forbidden_symlink__")
+        return resolved
+
     def list_directory(self, path):
         # Dizin listeleme kapalı.
         self.send_error(404, "Not Found")
@@ -160,7 +203,7 @@ class ScannerHTTPHandler(SimpleHTTPRequestHandler):
         except OSError:
             self.send_error(404, "index.html bulunamadı")
             return
-        token_meta = '<meta name="wss-token" content="%s">' % API_TOKEN
+        token_meta = '<meta name="wss-token" content="%s">' % _html.escape(API_TOKEN, quote=True)
         if TOKEN_META_PLACEHOLDER in html:
             html = html.replace(TOKEN_META_PLACEHOLDER, token_meta, 1)
         else:
@@ -176,7 +219,7 @@ class ScannerHTTPHandler(SimpleHTTPRequestHandler):
     def do_OPTIONS(self):
         # CORS ön kontrolüne izin verilmez (Access-Control-Allow-* gönderilmez).
         hostname = self._request_hostname()
-        if hostname is not None and hostname not in ALLOWED_HOSTNAMES:
+        if not hostname or hostname not in ALLOWED_HOSTNAMES:
             self.send_json({"success": False, "error": "GECERSIZ_HOST"}, status=403)
             return
         self.send_response(204)
@@ -265,6 +308,31 @@ class ScannerHTTPHandler(SimpleHTTPRequestHandler):
             self.handle_api_node_advisory_remediate()
             return
 
+        if parsed.path == "/api/reachability":
+            self.handle_api_reachability()
+            return
+        if parsed.path == "/api/oob/start":
+            self.handle_api_oob_start()
+            return
+        if parsed.path == "/api/oob/stop":
+            self.handle_api_oob_stop()
+            return
+        if parsed.path == "/api/auth-matrix":
+            self.handle_api_auth_matrix()
+            return
+        if parsed.path == "/api/schema-import":
+            self.handle_api_schema_import()
+            return
+        if parsed.path == "/api/iac-audit":
+            self.handle_api_iac_audit()
+            return
+        if parsed.path == "/api/remediate-verify":
+            self.handle_api_remediate_verify()
+            return
+        if parsed.path == "/api/policy-evaluate":
+            self.handle_api_policy_evaluate()
+            return
+
         self.send_json({"success": False, "error": "Bilinmeyen POST ucu"}, status=404)
 
     def do_GET(self):
@@ -295,11 +363,6 @@ class ScannerHTTPHandler(SimpleHTTPRequestHandler):
         # 1c-2. API: /api/sast-dirs?q=... (Akıllı Dizin Arama & Otomatik Tamamlama)
         if parsed.path == "/api/sast-dirs":
             self.handle_api_sast_dirs(parsed)
-            return
-
-        # 1d. API: /api/active-scan?url=... (Aktif Güvenlik Testi - Faz 3)
-        if parsed.path == "/api/active-scan":
-            self.handle_api_active_scan(parsed)
             return
 
         # 1f. API: /api/strix-capabilities (Strix kurulum + özellik tespiti)
@@ -356,6 +419,14 @@ class ScannerHTTPHandler(SimpleHTTPRequestHandler):
             self.send_json(info)
             return
 
+        if parsed.path == "/api/oob/hits":
+            self.handle_api_oob_hits(parsed)
+            return
+
+        if parsed.path == "/api/checkpoints":
+            self.handle_api_checkpoints()
+            return
+
         # 2. API: /api/status (sunucu aktif mi ve hangi sürüm: lite vs full)
         if parsed.path == "/api/status":
             local_sha, _ = updater.local_commit_info(APP_DIR)
@@ -363,7 +434,7 @@ class ScannerHTTPHandler(SimpleHTTPRequestHandler):
                 "status": "online",
                 "mode": "local_server",
                 "edition": EDITION,
-                "version": "2.0.0",
+                "version": SERVER_VERSION,
                 "commit": local_sha[:7] if local_sha else "",
                 "host": HOST,
                 "real_browser": headless_browser.capabilities_nonblocking()
@@ -400,8 +471,13 @@ class ScannerHTTPHandler(SimpleHTTPRequestHandler):
                 self.send_json({"success": False, "error": "Yalnızca HTTP ve HTTPS protokolleri desteklenir."}, status=400)
                 return
 
-            if not target.netloc:
+            if not target.netloc or not target.hostname:
                 self.send_json({"success": False, "error": "Geçersiz hedef alan adı."}, status=400)
+                return
+
+            ok_ip, ip_reason = check_target_ip_safety(target.hostname, target.port or (443 if target.scheme == "https" else 80))
+            if not ok_ip:
+                self.send_json({"success": False, "error": "SSRF_ENGELLENDI", "message": ip_reason}, status=403)
                 return
 
             # Pasif HTTP İsteği (Önce HEAD, 405 olursa GET fallback)
@@ -459,11 +535,18 @@ class ScannerHTTPHandler(SimpleHTTPRequestHandler):
             parsed_target = urllib.parse.urlparse(raw_url)
             hostname = parsed_target.hostname
             is_https = parsed_target.scheme == "https"
+            if parsed_target.scheme not in ("http", "https") or not hostname:
+                self.send_json({"success": False, "error": "Geçersiz hedef URL."}, status=400)
+                return
+            ok_ip, ip_reason = check_target_ip_safety(hostname, parsed_target.port or (443 if is_https else 80))
+            if not ok_ip:
+                self.send_json({"success": False, "error": "SSRF_ENGELLENDI", "message": ip_reason}, status=403)
+                return
 
             # 1.1 Çerez Güvenlik Analizi (Set-Cookie başlıklarından)
             try:
                 req = urllib.request.Request(raw_url, headers={"User-Agent": USER_AGENT}, method="GET")
-                with urllib.request.urlopen(req, timeout=TIMEOUT_SECONDS) as resp:
+                with _safe_urlopen(req, timeout=TIMEOUT_SECONDS) as resp:
                     set_cookies = resp.headers.get_all("Set-Cookie") or []
                     html_body = resp.read(512 * 1024).decode("utf-8", errors="replace")  # max 512KB
                     final_headers = {k.lower(): v for k, v in resp.headers.items()}
@@ -570,7 +653,7 @@ class ScannerHTTPHandler(SimpleHTTPRequestHandler):
             try:
                 robots_url = f"{parsed_target.scheme}://{parsed_target.netloc}/robots.txt"
                 req = urllib.request.Request(robots_url, headers={"User-Agent": USER_AGENT})
-                with urllib.request.urlopen(req, timeout=TIMEOUT_SECONDS) as resp:
+                with _safe_urlopen(req, timeout=TIMEOUT_SECONDS) as resp:
                     robots_text = resp.read(64 * 1024).decode("utf-8", errors="replace")
 
                 sensitive_patterns = [
@@ -674,10 +757,25 @@ class ScannerHTTPHandler(SimpleHTTPRequestHandler):
     # FAZ 2: SAST — Kaynak Kod Analizi Uç Noktası (/api/sast)
     # Dizin taraması (42 kural) + bağımlılık CVE kontrolü (OSV)
     # =============================================================
+    def _sast_workspace_confined(self):
+        ws_env = os.environ.get("WSS_WORKSPACE_ROOT", "").strip()
+        return bool(ws_env) and os.environ.get("WSS_ALLOW_ANY_PATH", "").strip() != "1"
+
+    def _is_in_allowed_sast_roots(self, candidate_path, roots):
+        try:
+            cand_real = os.path.realpath(candidate_path)
+            return any(os.path.commonpath([os.path.realpath(r), cand_real]) == os.path.realpath(r) for r in roots)
+        except (ValueError, OSError):
+            return False
+
     def _get_sast_search_roots(self):
+        ws_env = os.environ.get("WSS_WORKSPACE_ROOT", "").strip()
+        if self._sast_workspace_confined():
+            ar = os.path.realpath(ws_env)
+            return [ar] if os.path.isdir(ar) else []
         home = os.path.expanduser("~")
         cwd = os.getcwd()
-        ws_root = os.environ.get("WSS_WORKSPACE_ROOT") or "/workspace"
+        ws_root = ws_env or "/workspace"
         common_subdirs = ("Projects", "projects", "Developer", "Desktop", "Documents", "repos", "workspace", "src", "www")
         candidates = [
             ws_root,
@@ -719,16 +817,18 @@ class ScannerHTTPHandler(SimpleHTTPRequestHandler):
             "coverage", ".cache", "Library", ".Trash", ".npm", ".cargo", ".rustup"
         }
 
+        roots = self._get_sast_search_roots()
+        confined = self._sast_workspace_confined()
+
         if expanded and os.path.isdir(expanded):
             ap = os.path.abspath(expanded)
-            seen.add(ap)
-            exact_matches.append(ap)
+            if not confined or self._is_in_allowed_sast_roots(ap, roots):
+                seen.add(ap)
+                exact_matches.append(ap)
 
         stripped = q.strip("/").strip()
         q_lower = stripped.lower()
         base_q = os.path.basename(stripped).lower()
-
-        roots = self._get_sast_search_roots()
 
         # 1) Doğrudan kök + stripped birleşimi
         if stripped:
@@ -736,7 +836,7 @@ class ScannerHTTPHandler(SimpleHTTPRequestHandler):
                 cand = os.path.join(r, stripped)
                 if os.path.isdir(cand):
                     ap = os.path.abspath(cand)
-                    if ap not in seen:
+                    if (not confined or self._is_in_allowed_sast_roots(ap, roots)) and ap not in seen:
                         seen.add(ap)
                         exact_matches.append(ap)
 
@@ -871,16 +971,12 @@ class ScannerHTTPHandler(SimpleHTTPRequestHandler):
 
     def handle_api_php_advisory_remediate(self):
         """Proje dizinindeki PHP yapılandırmalarına CVE-2026-109618 / CVE-2026-109619 otomatik düzeltmelerini uygular."""
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-            body = self.rfile.read(length) if length > 0 else b"{}"
-            data = json.loads(body.decode("utf-8") or "{}")
-        except (ValueError, json.JSONDecodeError):
-            self.send_json({"success": False, "error": "Geçersiz JSON gövdesi"}, status=400)
+        data = self._read_json_or_error()
+        if data is None:
             return
 
         raw_path = (data.get("path") or "").strip()
-        apply_fixes = data.get("apply") is not False
+        apply_fixes = (data.get("apply") is True)
         if not raw_path:
             self.send_json({"success": False, "error": "path alanı gereklidir"}, status=400)
             return
@@ -898,17 +994,13 @@ class ScannerHTTPHandler(SimpleHTTPRequestHandler):
             self.send_json({"success": False, "error": f"PHP otomatik düzeltme hatası: {str(e)}"}, status=500)
 
     def handle_api_node_advisory_remediate(self):
-        """Proje dizinindeki Node.js yapılandırmalarına 21 Ekim 2026 güvenlik bülteni düzeltmelerini uygular."""
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-            body = self.rfile.read(length) if length > 0 else b"{}"
-            data = json.loads(body.decode("utf-8") or "{}")
-        except (ValueError, json.JSONDecodeError):
-            self.send_json({"success": False, "error": "Geçersiz JSON gövdesi"}, status=400)
+        """Proje dizinindeki Node.js yapılandırmalarına Aralık 2026 güvenlik bülteni düzeltmelerini uygular."""
+        data = self._read_json_or_error()
+        if data is None:
             return
 
         raw_path = (data.get("path") or "").strip()
-        apply_fixes = data.get("apply") is not False
+        apply_fixes = (data.get("apply") is True)
         if not raw_path:
             self.send_json({"success": False, "error": "path alanı gereklidir"}, status=400)
             return
@@ -927,12 +1019,8 @@ class ScannerHTTPHandler(SimpleHTTPRequestHandler):
 
     def handle_api_sast_ai(self):
         """ersinkoc/security-check 4-Aşamalı AI Kaynak Kod Denetimi (Recon -> Hunt -> Verify -> Report)."""
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-            body = self.rfile.read(length) if length > 0 else b"{}"
-            data = json.loads(body.decode("utf-8") or "{}")
-        except (ValueError, json.JSONDecodeError):
-            self.send_json({"success": False, "error": "Geçersiz JSON gövdesi"}, status=400)
+        data = self._read_json_or_error()
+        if data is None:
             return
 
         raw_path = (data.get("path") or "").strip()
@@ -962,18 +1050,148 @@ class ScannerHTTPHandler(SimpleHTTPRequestHandler):
         except Exception as e:
             self.send_json({"success": False, "error": f"AI SAST hatası: {str(e)}"}, status=500)
 
+    def handle_api_reachability(self):
+        data = self._read_json_or_error()
+        if data is None:
+            return
+        raw_path = (data.get("path") or "").strip()
+        if not raw_path:
+            self.send_json({"success": False, "error": "path alanı gereklidir"}, status=400)
+            return
+        resolved_path, available = self._resolve_sast_path(raw_path)
+        if not resolved_path:
+            self.send_json({"success": False, "error": f"Dizin bulunamadı: {raw_path}", "available_dirs": available}, status=404)
+            return
+        import reachability_engine, sast_engine
+        sast_res = sast_engine.sast_scan_directory(resolved_path)
+        corr = reachability_engine.correlate_reachability(
+            resolved_path, sast_res.get("findings") or [], dast_urls=data.get("dast_urls")
+        )
+        corr["success"] = True
+        corr["resolved_path"] = resolved_path
+        self.send_json(corr)
+
+    def handle_api_oob_start(self):
+        data = self._read_json_or_error()
+        if data is None:
+            return
+        from oob_canary import OOB_MANAGER
+        res = OOB_MANAGER.start_http(port=int(data.get("http_port") or 0))
+        if data.get("enable_dns"):
+            res["dns"] = OOB_MANAGER.start_dns(port=int(data.get("dns_port") or 0))
+        if data.get("scan_id") and data.get("module"):
+            res["token"] = OOB_MANAGER.mint_token(data["scan_id"], data["module"], data.get("param") or "")
+        self.send_json(res)
+
+    def handle_api_oob_stop(self):
+        from oob_canary import OOB_MANAGER
+        self.send_json(OOB_MANAGER.stop())
+
+    def handle_api_oob_hits(self, parsed):
+        qs = urllib.parse.parse_qs(parsed.query)
+        scan_id = (qs.get("scan_id") or [None])[0]
+        from oob_canary import OOB_MANAGER
+        self.send_json({"success": True, "status": OOB_MANAGER.status(), "hits": OOB_MANAGER.poll_hits(scan_id=scan_id)})
+
+    def handle_api_auth_matrix(self):
+        data = self._read_json_or_error()
+        if data is None:
+            return
+        base_url = (data.get("url") or "").strip()
+        if not base_url:
+            self.send_json({"success": False, "error": "url alanı gereklidir"}, status=400)
+            return
+        if not base_url.startswith(("http://", "https://")):
+            base_url = "https://" + base_url
+        hostname = urllib.parse.urlparse(base_url).hostname
+        if not hostname or not ETHICAL_GATE.is_confirmed(hostname):
+            self.send_json({"success": False, "error": "ETIK_ONAY_YOK",
+                            "message": f"'{hostname or base_url}' için etik onay gereklidir."}, status=403)
+            return
+        import auth_matrix_engine
+        client = RateLimitedClient(scope_url=base_url, max_requests=int(data.get("max_requests") or 40))
+        res = auth_matrix_engine.evaluate_auth_matrix(client, data.get("endpoints") or [{"url": base_url}], data.get("actors") or {})
+        self.send_json(res)
+
+    def handle_api_schema_import(self):
+        data = self._read_json_or_error()
+        if data is None:
+            return
+        import api_schema_ws
+        out = {"success": True}
+        if data.get("schema") is not None:
+            try:
+                out["api"] = api_schema_ws.parse_api_schema(data["schema"])
+            except Exception as e:
+                self.send_json({"success": False, "error": f"Şema hatası: {str(e)[:160]}"}, status=400)
+                return
+        if isinstance(data.get("js_text"), str):
+            out["js_endpoints"] = api_schema_ws.extract_js_bundle_endpoints(data["js_text"])
+        self.send_json(out)
+
+    def handle_api_iac_audit(self):
+        data = self._read_json_or_error()
+        if data is None:
+            return
+        raw_path = (data.get("path") or "").strip()
+        if not raw_path:
+            self.send_json({"success": False, "error": "path alanı gereklidir"}, status=400)
+            return
+        resolved_path, available = self._resolve_sast_path(raw_path)
+        if not resolved_path:
+            self.send_json({"success": False, "error": f"Dizin bulunamadı: {raw_path}", "available_dirs": available}, status=404)
+            return
+        import iac_cicd_auditor
+        res = iac_cicd_auditor.audit_iac_directory(resolved_path)
+        if isinstance(data.get("open_ports"), list) and data["open_ports"]:
+            res["findings"] = iac_cicd_auditor.cross_correlate_iac_with_ports(res["findings"], data["open_ports"])
+        res["success"] = True
+        res["resolved_path"] = resolved_path
+        self.send_json(res)
+
+    def handle_api_remediate_verify(self):
+        data = self._read_json_or_error()
+        if data is None:
+            return
+        import auto_remediation, report_exporter
+        finding = data.get("finding") or {}
+        source_code = data.get("source_code") or ""
+        file_path = data.get("file_path") or finding.get("file") or "app.py"
+        res = auto_remediation.generate_and_verify_patch(finding, source_code, file_path=file_path)
+        if data.get("include_sarif"):
+            res["sarif"] = report_exporter.export_sarif_with_fixes(
+                file_path, [finding], verified_patches=[{**res, "rule_id": finding.get("rule_id"), "file": file_path}] if res.get("verified") else []
+            )
+        res["success"] = True
+        self.send_json(res)
+
+    def handle_api_policy_evaluate(self):
+        data = self._read_json_or_error()
+        if data is None:
+            return
+        import policy_checkpoint
+        res = policy_checkpoint.evaluate_policy(
+            data.get("findings") or [],
+            policy_toml_str=data.get("policy_toml"),
+            baseline_data=data.get("baseline"),
+            kev_ids=data.get("kev_ids"),
+        )
+        res["success"] = True
+        self.send_json(res)
+
+    def handle_api_checkpoints(self):
+        import policy_checkpoint
+        store = policy_checkpoint.ScanCheckpointStore()
+        self.send_json({"success": True, "checkpoints": store.list_scans()})
+
     # =============================================================
     # FAZ 3: Aktif Güvenlik Testi Uçları
     # Etik onay (POST /api/active-confirm) + tarama (GET /api/active-scan)
     # =============================================================
     def handle_api_active_confirm(self):
         """Kullanıcının etik beyanını alır ve domain için onay kaydeder."""
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-            body = self.rfile.read(length) if length > 0 else b"{}"
-            data = json.loads(body.decode("utf-8") or "{}")
-        except (ValueError, json.JSONDecodeError):
-            self.send_json({"success": False, "error": "Geçersiz JSON gövdesi"}, status=400)
+        data = self._read_json_or_error()
+        if data is None:
             return
 
         raw_url = (data.get("url") or "").strip()
@@ -1130,9 +1348,14 @@ class ScannerHTTPHandler(SimpleHTTPRequestHandler):
 
     def handle_api_update_apply(self):
         res = updater.apply_update(APP_DIR)
+        can_exec = res.get("ok") and res.get("restarting") and os.name != "nt" and os.environ.get("WSS_DISABLE_EXEC_RESTART") != "1"
+        if res.get("ok") and not can_exec:
+            res["restarting"] = False
+            if os.name == "nt":
+                res["message"] = "Dosyalar güncellendi; Windows üzerinde sunucuyu yeniden başlatın."
         status_code = 200 if res.get("ok") else 500
         self.send_json(res, status=status_code)
-        if res.get("ok") and res.get("restarting") and os.environ.get("WSS_DISABLE_EXEC_RESTART") != "1":
+        if can_exec:
             def _restart_proc():
                 time.sleep(0.8)
                 try:
@@ -1163,12 +1386,8 @@ class ScannerHTTPHandler(SimpleHTTPRequestHandler):
 
     def handle_api_ai_test(self):
         """AI Sağlayıcı bağlantısını test eder (OpenAI Compatible, Vertex, Gemini API vb.)."""
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-            body = self.rfile.read(length) if length > 0 else b"{}"
-            data = json.loads(body.decode("utf-8") or "{}")
-        except (ValueError, json.JSONDecodeError):
-            self.send_json({"success": False, "error": "Geçersiz JSON gövdesi"}, status=400)
+        data = self._read_json_or_error()
+        if data is None:
             return
 
         provider_config = data.get("ai_config") or data
@@ -1211,12 +1430,8 @@ class ScannerHTTPHandler(SimpleHTTPRequestHandler):
         Dondurur: success, json_quality (clean|repaired|fixer_retry|parse_failed),
         repaired, fixer_retry_used, keys_returned, latency_ms.
         """
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-            body = self.rfile.read(length) if length > 0 else b"{}"
-            data = json.loads(body.decode("utf-8") or "{}")
-        except (ValueError, json.JSONDecodeError):
-            self.send_json({"success": False, "error": "Geçersiz JSON gövdesi"}, status=400)
+        data = self._read_json_or_error()
+        if data is None:
             return
 
         provider_config = data.get("ai_config") or data
@@ -1227,10 +1442,36 @@ class ScannerHTTPHandler(SimpleHTTPRequestHandler):
         except Exception as e:
             self.send_json({"success": False, "error": f"Bağlantı hatası: {str(e)}"}, status=400)
 
-    def _read_json_payload(self):
-        """İstek gövdesini JSON olarak okur; geçersizse None döner."""
+    def _read_json_or_error(self):
+        """İstek gövdesini boyut sınırı (MAX_JSON_BODY) ile JSON olarak okur; hata durumunda HTTP yanıtı yazar."""
         try:
             length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self.send_json({"success": False, "error": "Geçersiz Content-Length"}, status=400)
+            return None
+        if length < 0:
+            self.send_json({"success": False, "error": "Geçersiz Content-Length"}, status=400)
+            return None
+        if length > MAX_JSON_BODY:
+            self.send_json({"success": False, "error": "İstek gövdesi çok büyük (maksimum 2 MB)"}, status=413)
+            return None
+        try:
+            body = self.rfile.read(length) if length > 0 else b"{}"
+            data = json.loads(body.decode("utf-8") or "{}")
+            if not isinstance(data, dict):
+                self.send_json({"success": False, "error": "Geçersiz JSON gövdesi"}, status=400)
+                return None
+            return data
+        except (ValueError, json.JSONDecodeError):
+            self.send_json({"success": False, "error": "Geçersiz JSON gövdesi"}, status=400)
+            return None
+
+    def _read_json_payload(self):
+        """İstek gövdesini JSON olarak okur; geçersiz veya boyut dışıysa None döner."""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            if length < 0 or length > MAX_JSON_BODY:
+                return None
             body = self.rfile.read(length) if length > 0 else b"{}"
             data = json.loads(body.decode("utf-8") or "{}")
             return data if isinstance(data, dict) else None
@@ -1290,12 +1531,8 @@ class ScannerHTTPHandler(SimpleHTTPRequestHandler):
 
     def handle_api_ai_scan_post(self):
         """AI Destekli Dinamik Tarama (POST uç noktası)."""
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-            body = self.rfile.read(length) if length > 0 else b"{}"
-            data = json.loads(body.decode("utf-8") or "{}")
-        except (ValueError, json.JSONDecodeError):
-            self.send_json({"success": False, "error": "Geçersiz JSON gövdesi"}, status=400)
+        data = self._read_json_or_error()
+        if data is None:
             return
 
         url = (data.get("url") or "").strip()
@@ -1409,8 +1646,8 @@ class ScannerHTTPHandler(SimpleHTTPRequestHandler):
         ai_budget = max(1, int(getattr(orchestrator, "max_loops", 3)) * int(getattr(orchestrator, "max_tests_per_loop", 4)))
         ai_client = RateLimitedClient(scope_url=url, max_requests=ai_budget)
 
-        def active_test_callback(test_url, param, payload):
-            return run_custom_test(ai_client, test_url, param, payload)
+        def active_test_callback(test_url, param, payload, headers=None):
+            return run_custom_test(ai_client, test_url, param, payload, headers=headers)
 
         ai_result = orchestrator.orchestrate_scan(
             target_url=url,
@@ -1463,12 +1700,8 @@ class ScannerHTTPHandler(SimpleHTTPRequestHandler):
 
     def handle_api_strix_scan_post(self):
         """Strix otonom pentest taramasını başlatır."""
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-            body = self.rfile.read(length) if length > 0 else b"{}"
-            data = json.loads(body.decode("utf-8") or "{}")
-        except (ValueError, json.JSONDecodeError):
-            self.send_json({"success": False, "error": "Geçersiz JSON gövdesi"}, status=400)
+        data = self._read_json_or_error()
+        if data is None:
             return
 
         url = (data.get("url") or "").strip()
@@ -1524,6 +1757,26 @@ class ScannerHTTPHandler(SimpleHTTPRequestHandler):
             }, status=403)
             return
 
+        for t_extra in list(extra_targets or []) + list(target_list or []):
+            t_str = str(t_extra or "").strip()
+            if not t_str:
+                continue
+            if t_str.startswith(("http://", "https://")) or (
+                "://" not in t_str and not t_str.startswith(("./", "../", "/", "~/", "git@", "postman://"))
+            ):
+                t_url = t_str if "://" in t_str else ("https://" + t_str)
+                try:
+                    t_host = urllib.parse.urlparse(t_url).hostname
+                except ValueError:
+                    t_host = None
+                if t_host and not ETHICAL_GATE.is_confirmed(t_host):
+                    self.send_json({
+                        "success": False,
+                        "error": "ETIK_ONAY_YOK",
+                        "message": f"Ek hedef '{t_host}' için etik onay gereklidir."
+                    }, status=403)
+                    return
+
         result = STRIX_MANAGER.start(url, ai_config, mode=mode,
                                      instruction=instruction, max_turns=max_turns,
                                      max_budget=max_budget,
@@ -1533,7 +1786,8 @@ class ScannerHTTPHandler(SimpleHTTPRequestHandler):
                                      mcp_servers=mcp_servers, mcp_exclude=mcp_exclude,
                                      target_list=target_list,
                                      workspace_files=workspace_files, resume=resume,
-                                     strix_env_opts=strix_env_opts)
+                                     strix_env_opts=strix_env_opts,
+                                     allow_local_sa_path=(os.environ.get("WSS_ALLOW_LOCAL_SA_PATH") == "1"))
         self.send_json(result, status=200 if result.get("success") else 400)
 
     def handle_api_strix_status(self, parsed_path):
@@ -1563,12 +1817,8 @@ class ScannerHTTPHandler(SimpleHTTPRequestHandler):
         self.send_json(scan.report())
 
     def handle_api_strix_cancel(self):
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-            body = self.rfile.read(length) if length > 0 else b"{}"
-            data = json.loads(body.decode("utf-8") or "{}")
-        except (ValueError, json.JSONDecodeError):
-            self.send_json({"success": False, "error": "Geçersiz JSON gövdesi"}, status=400)
+        data = self._read_json_or_error()
+        if data is None:
             return
         scan_id = (data.get("scan_id") or "").strip()
         scan = STRIX_MANAGER.get(scan_id)
@@ -1589,14 +1839,14 @@ class ScannerHTTPHandler(SimpleHTTPRequestHandler):
             method="HEAD"
         )
         try:
-            with urllib.request.urlopen(req, timeout=TIMEOUT_SECONDS) as resp:
+            with _safe_urlopen(req, timeout=TIMEOUT_SECONDS) as resp:
                 headers = {k.lower(): v for k, v in resp.headers.items()}
                 return headers, resp.status, resp.geturl()
         except urllib.error.HTTPError as e:
             # Bazı sunucular HEAD metodunu 405 ile reddeder; bu durumda GET deneriz
             if e.code in (405, 501):
                 req.method = "GET"
-                with urllib.request.urlopen(req, timeout=TIMEOUT_SECONDS) as resp:
+                with _safe_urlopen(req, timeout=TIMEOUT_SECONDS) as resp:
                     headers = {k.lower(): v for k, v in resp.headers.items()}
                     return headers, resp.status, resp.geturl()
             raise
@@ -1632,6 +1882,13 @@ def main():
         restored = updater.restore_persisted_update(APP_DIR)
         if restored:
             print(f" [Updater] Kalıcı birimden {restored} güncel dosya geri yüklendi.", flush=True)
+            if (
+                os.name != "nt"
+                and os.environ.get("WSS_POST_RESTORE_EXEC") != "1"
+                and os.environ.get("WSS_DISABLE_EXEC_RESTART") != "1"
+            ):
+                os.environ["WSS_POST_RESTORE_EXEC"] = "1"
+                os.execv(sys.executable, [sys.executable] + sys.argv)
     except Exception:
         pass
 
