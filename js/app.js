@@ -418,6 +418,7 @@ function sanitizeInputDomain(raw) {
 }
 
 async function startSecurityScan() {
+  if (!requireEthicalConsent()) return;
   const inputEl = document.getElementById('target-input');
   const rawDomain = inputEl ? inputEl.value : '';
   const cleanDomain = sanitizeInputDomain(rawDomain);
@@ -900,6 +901,7 @@ function renderDeepScanResults(deep) {
 // FAZ 2: SAST — Kaynak Kod Analizi Mantığı
 // =============================================================
 async function startSastScan() {
+  if (!requireEthicalConsent()) return;
   const pathInput = document.getElementById('sast-path-input');
   const btn = document.getElementById('sast-btn');
   const spinner = document.getElementById('sast-spinner');
@@ -1109,6 +1111,7 @@ function downloadSecurityCheckArtifact(field, filename) {
 }
 
 async function startAISastAudit() {
+  if (!requireEthicalConsent()) return;
   if (STATE.mode !== 'local_api') {
     showToast('4-Aşamalı AI Kod Denetimi yalnızca yerel sunucu modunda çalışır.', 'warning');
     return;
@@ -3128,6 +3131,7 @@ async function runAIScanJob(body, onEvent) {
 }
 
 async function startAIOrchestrationScan(targetUrl, modules) {
+  if (!requireEthicalConsent()) return null;
   const aiProvider = document.getElementById('ai-provider')?.value || 'openai';
   const aiModel = document.getElementById('ai-model')?.value.trim() || 'gemini-3.1-pro';
   const aiBaseUrl = document.getElementById('ai-base-url')?.value.trim() || '';
@@ -3958,17 +3962,8 @@ async function startUnifiedScan() {
     return;
   }
 
-  // Etik onay kontrolü (aktif veya AI web taraması varsa)
-  if ((cleanUrl && (modActive || chkAiRed || chkAiPen)) || (rawDir && chkAiPen)) {
-    const ethical = document.getElementById('unified-ethical-check');
-    if (!ethical || !ethical.checked) {
-      showScanError('Etik Onay Gerekli', 'Aktif güvenlik testi veya otonom AI analizi için etik sorumluluk beyanını onaylamanız zorunludur.', [
-        'Aşağıdaki sarı kutudaki "Yasal & Etik Kullanım Beyanı" kutucuğunu işaretleyin.',
-        'Sistemin sahibi olduğunuzdan veya yazılı test iznine sahip olduğunuzdan emin olun.'
-      ]);
-      return;
-    }
-  }
+  // Zorunlu yasal & etik onay kontrolü (tüm tarama türleri için)
+  if (!requireEthicalConsent()) return;
 
   // UI durumunu güncelle (Dashboard yalnızca başarılı tarama varsa açılır)
   if (btn) btn.disabled = true;
@@ -4465,9 +4460,9 @@ async function startUnifiedScan() {
       'Lokal sunucu çalışmıyorsa /api/status uç noktasını doğrulayın.'
     ]);
   } finally {
-    if (btn) btn.disabled = false;
     if (spinner) spinner.classList.add('hidden');
     if (btnText) btnText.innerText = 'Taramayı Başlat';
+    syncEthicalConsentUI();
   }
 }
 
@@ -4658,11 +4653,10 @@ async function loadStrixCapabilities() {
 
 async function startStrixScan(options = {}) {
   if (STATE.mode !== 'local_api') { showToast('Strix yalnızca lokal sunucu modunda çalışır.', 'warning'); return; }
+  if (!requireEthicalConsent()) return;
   const isResume = !!options.resume;
   const target = strixGetTargetUrl();
   if (!target && !isResume) { showToast('Önce üstteki hedef alanına bir URL girin.', 'warning'); return; }
-  const eth = document.getElementById('unified-ethical-check');
-  if (eth && !eth.checked) { showToast('Strix pentest için etik sorumluluk beyanını onaylayın.', 'warning'); return; }
 
   const btn = document.getElementById('strix-start-btn');
   if (btn) btn.disabled = true;
@@ -5036,12 +5030,49 @@ function renderStrixFindings(findings) {
 // ============================================================
 // UZEM UI/UX Pro Max: Etik Onay Durumu, Tactical Dark Tema & Kompakt Mod
 // ============================================================
+function requireEthicalConsent() {
+  const ethical = document.getElementById('unified-ethical-check');
+  if (ethical && ethical.checked) return true;
+
+  if (typeof showScanError === 'function') {
+    showScanError(
+      'Etik Onay Gerekli',
+      'Herhangi bir tarama başlatmak için "Yasal & Etik Kullanım Beyanı" kutucuğunu onaylamanız zorunludur.',
+      [
+        'Aşağıdaki sarı kutudaki "Yasal & Etik Kullanım Beyanı" kutucuğunu işaretleyin.',
+        'Sistemin sahibi olduğunuzdan veya yazılı test iznine sahip olduğunuzdan emin olun.'
+      ]
+    );
+  }
+  if (typeof showToast === 'function') {
+    showToast('Devam etmek için Yasal & Etik Kullanım Beyanı kutucuğunu onaylayın.', 'warning');
+  }
+  const container = document.getElementById('unified-ethical-container');
+  if (container && typeof container.scrollIntoView === 'function') {
+    container.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+  if (ethical && typeof ethical.focus === 'function') {
+    ethical.focus();
+  }
+  return false;
+}
+
 function syncEthicalConsentUI() {
   const cb = document.getElementById('unified-ethical-check');
   const box = document.getElementById('unified-ethical-container');
   const fullTxt = document.getElementById('ethical-consent-full-text');
   const compTxt = document.getElementById('ethical-consent-compact-text');
   const pill = document.getElementById('ethical-consent-status-pill');
+  const accepted = Boolean(cb && cb.checked);
+  ['unified-scan-btn', 'strix-start-btn'].forEach(btnId => {
+    const b = document.getElementById(btnId);
+    if (!b) return;
+    b.disabled = !accepted;
+    b.setAttribute('aria-disabled', String(!accepted));
+    b.classList.toggle('opacity-60', !accepted);
+    b.classList.toggle('cursor-not-allowed', !accepted);
+    b.title = accepted ? '' : 'Devam etmek için Yasal & Etik Kullanım Beyanı onayını işaretleyin';
+  });
   if (!cb || !box) return;
   if (cb.checked) {
     box.className = 'mt-3 px-3.5 py-2 rounded-xl border border-emerald-300/90 bg-emerald-50/80 text-xs transition-all duration-200';

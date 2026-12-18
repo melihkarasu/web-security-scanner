@@ -59,6 +59,22 @@ class TestComposeStrixVolumes(unittest.TestCase):
         self.assertIn('id="theme-toggle-btn"', html)
         self.assertIn('id="compact-view-btn"', html)
 
+    def test_ethical_consent_blocks_all_scans_and_disables_button(self):
+        html = self._read_file("index.html")
+        btn_m = re.search(r'<button\b[^>]*id="unified-scan-btn"[^>]*>', html, re.S)
+        self.assertIsNotNone(btn_m)
+        self.assertIn("disabled", btn_m.group(0), "unified-scan-btn must be disabled by default")
+
+        app_js = self._read_file("js/app.js")
+        self.assertIn("function requireEthicalConsent()", app_js)
+        unified_m = re.search(r"async function startUnifiedScan\(\)\s*\{(.*?)\n\}", app_js, re.S)
+        self.assertIsNotNone(unified_m)
+        self.assertIn("if (!requireEthicalConsent()) return;", unified_m.group(1))
+        self.assertNotIn("(cleanUrl && (modActive || chkAiRed || chkAiPen))", unified_m.group(1))
+        sync_m = re.search(r"function syncEthicalConsentUI\(\)\s*\{(.*?)\n\}", app_js, re.S)
+        self.assertIsNotNone(sync_m)
+        self.assertIn("unified-scan-btn", sync_m.group(1))
+
     def test_strix_dind_uses_dedicated_strix_scans_dind_volume(self):
         content = self._read_file("docker-compose.strix-dind.yml")
         self.assertIn("strix_scans_dind:/app/strix_scans", content)
