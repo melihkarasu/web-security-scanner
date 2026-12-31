@@ -572,6 +572,21 @@ def test_deep_headers(base_url):
                 "fix": "Birincil Çözüm (https://nodejs.org/tr/blog/vulnerability/october-2026-security-releases): Node.js çalışma ortamını resmi yamalı sürüme (v26.12.1, v24.22.1 LTS veya v22.23.4 LTS) yükseltin ve tüm Node.js süreçlerini yeniden başlatın."
             })
 
+    # Pasif OAuth2 Proxy sürüm başlığı kontrolü (CVE-2026-162896, GHSA-63jm-59jj-478j)
+    www_auth_hdr = _get_header(resp_headers, "www-authenticate") or ""
+    oauth2_proxy_match = re.search(r"\boauth2[-_]proxy[/\s]+v?([0-9]+\.[0-9]+\.[0-9]+)", xpb + " " + srv_hdr + " " + www_auth_hdr, re.IGNORECASE)
+    if oauth2_proxy_match:
+        op_ver = oauth2_proxy_match.group(1)
+        op_parts = tuple(int(x) for x in op_ver.split("."))
+        if (7, 5, 1) <= op_parts <= (7, 15, 4):
+            findings.append({
+                "test": "Derin Başlık", "severity": "KRİTİK",
+                "title": f"Yamasız OAuth2 Proxy Sürümü (v{op_ver}) — CVE-2026-162896 (Skip-Auth Path Matching Auth Bypass, CVSS 9.3)",
+                "evidence": f"HTTP Başlığı: OAuth2 Proxy v{op_ver} (Etkilenen: 7.5.1 - 7.15.4, Yamalı: >= 7.15.5)",
+                "cwe": "CWE-180",
+                "fix": "Birincil Çözüm (GHSA-63jm-59jj-478j / CVE-2026-162896): OAuth2 Proxy sürümünü v7.15.5 veya üzerine yükseltin ve --skip-auth-route / --skip-auth-regex muafiyetlerinin aşağı akış (downstream) sunucu yol normalizasyonuyla tutarlılığını doğrulayın."
+            })
+
     # CSP direktif analizi
     csp = _get_header(resp_headers, "content-security-policy")
     if csp:

@@ -78,6 +78,11 @@ MYSQL_VERSION_CVES = [
      "InnoDB bileşeninde tam DoS (CVSS 4.9, high-priv)"),
 ]
 
+OAUTH2_PROXY_VERSION_CVES = [
+    ((7, 5, 1), (7, 15, 4), "CVE-2026-162896", "KRİTİK", 9.3,
+     "OAuth2 Proxy 7.5.1-7.15.4 skip-auth yol eşleştirme tutarsızlığı (--skip-auth-route / --skip-auth-regex) üzerinden kimlik doğrulama atlatma (CVSS 9.3, GHSA-63jm-59jj-478j)"),
+]
+
 SERVER_PRODUCTS = {
     "nginx": ("nginx", (("f5", "nginx"), ("nginx", "nginx"))),
     "apache": ("Apache HTTP Server", (("apache", "http_server"),)),
@@ -91,7 +96,10 @@ SERVER_PRODUCTS = {
     "mysql": ("MySQL Server", (("oracle", "mysql"),)),
     "wordpress": ("WordPress", (("wordpress", "wordpress"),)),
     "drupal": ("Drupal", (("drupal", "drupal"),)),
+    "oauth2-proxy": ("OAuth2 Proxy", (("oauth2-proxy", "oauth2-proxy"), ("oauth2_proxy_project", "oauth2_proxy"))),
 }
+_SERVER_KEY_ALIASES = {"oauth2_proxy": "oauth2-proxy"}
+_OAUTH2_PROXY_HTML_RE = re.compile(r"\bOAuth2[\s_-]+Proxy\b[^<>\n]{0,40}?\bv?(7\.\d+\.\d+)\b", re.I)
 JS_LIBS = ("jquery-ui", "jquery", "bootstrap", "angularjs", "angular", "vue", "react-dom", "react",
            "lodash", "moment", "handlebars", "underscore", "dompurify", "axios")
 JS_NPM_NAME = {"angularjs": "angular"}
@@ -140,6 +148,22 @@ def extract_components(headers=None, html="", fingerprints=None):
                                           "source": "local-cpu-cache"})
                     if local:
                         comp["local_vulns"] = local
+            elif key == "oauth2-proxy":
+                try:
+                    v = tuple(int(x) for x in version.split(".")[:3])
+                except ValueError:
+                    v = None
+                if v and len(v) == 3:
+                    local = []
+                    for lo, hi, cve, sev, score, summary in OAUTH2_PROXY_VERSION_CVES:
+                        if lo <= v <= hi and cve not in [x["id"] for x in local]:
+                            local.append({"id": cve, "score": score,
+                                          "severity": {"KRİTİK": "CRITICAL", "YÜKSEK": "HIGH",
+                                                       "ORTA": "MEDIUM", "DÜŞÜK": "LOW"}.get(sev, "CRITICAL"),
+                                          "summary": summary + " — Yamalı sürüm: >= 7.15.5 (kaynak: GHSA-63jm-59jj-478j / cve.now)",
+                                          "source": "local-advisory-cache"})
+                    if local:
+                        comp["local_vulns"] = local
             comps.append(comp)
         else:
             comps.append({"kind": "js", "key": key, "name": key, "npm": JS_NPM_NAME.get(key, key),
@@ -149,13 +173,13 @@ def extract_components(headers=None, html="", fingerprints=None):
     for hname, label in (("server", "Server"), ("x-powered-by", "X-Powered-By"), ("x-generator", "X-Generator")):
         value = hdrs.get(hname, "")
         for m in _BANNER.finditer(value):
-            key = m.group(1).lower()
+            key = _SERVER_KEY_ALIASES.get(m.group(1).lower(), m.group(1).lower())
             if key in SERVER_PRODUCTS:
                 add("server", key, m.group(2), label + " başlığı", "%s: %s" % (label, value[:150]))
     for fp in (fingerprints or []):
         text = str(fp)
         for m in _BANNER.finditer(text):
-            key = m.group(1).lower()
+            key = _SERVER_KEY_ALIASES.get(m.group(1).lower(), m.group(1).lower())
             if key in SERVER_PRODUCTS:
                 add("server", key, m.group(2), "teknoloji parmak izi", text[:150])
     page = (html or "")[:400000]
@@ -163,9 +187,12 @@ def extract_components(headers=None, html="", fingerprints=None):
         for m in rx.finditer(page):
             g = _GEN_VER.match(m.group(1))
             if g:
-                key = g.group(1).strip().lower().replace(" ", "-")
+                raw_key = g.group(1).strip().lower().replace(" ", "-")
+                key = _SERVER_KEY_ALIASES.get(raw_key, raw_key)
                 if key in SERVER_PRODUCTS:
                     add("server", key, g.group(2), "generator meta etiketi", "generator: " + m.group(1)[:120])
+    for m in _OAUTH2_PROXY_HTML_RE.finditer(page):
+        add("server", "oauth2-proxy", m.group(1), "OAuth2 Proxy HTML imzası", m.group(0)[:120])
     for m in _SCRIPT_SRC.finditer(page):
         src = m.group(1)
         low = src.lower()

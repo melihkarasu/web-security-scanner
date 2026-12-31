@@ -32,6 +32,9 @@ def _deterministic_patch_line(line_text, rule_id):
         return re.sub(r"enable-global-virtual-store\s*=\s*true\b", "enable-global-virtual-store=false", line_text, flags=re.I), "pnpm küresel sanal depo kapatıldı (CVE-2026-145650)"
     if re.search(r"(?i)^FROM\s+node:26\.(?:[0-9]|1[0-4])(?:\.\d+)?", line_text):
         return re.sub(r"(?i)(^FROM\s+node:)26\.(?:[0-9]|1[0-4])(?:\.\d+)?", r"\g<1>26.15.0", line_text), "Node.js imajı 26.15.0'a yükseltildi"
+    oauth2_proxy_re = r"(?i)(oauth2[-_]proxy(?:[-_/][^\s:\"']*)?(?:\s+|[:=@])\s*v?)7\.(?:5\.[1-9]\d*|[6-9]\.\d+|1[0-4]\.\d+|15\.[0-4])(?![0-9.])"
+    if re.search(oauth2_proxy_re, line_text):
+        return re.sub(oauth2_proxy_re, r"\g<1>7.15.5", line_text), "OAuth2 Proxy sürümü yamalı 7.15.5 sürümüne yükseltildi (CVE-2026-162896)"
     if "shell=True" in line_text:
         return line_text.replace("shell=True", "shell=False"), "subprocess shell=False yapıldı"
     return None, None

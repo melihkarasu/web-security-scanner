@@ -16,6 +16,27 @@ SKIP_DIRS = frozenset({
 })
 MAX_FILES = 600
 _SENSITIVE_PORTS = frozenset({21, 22, 2375, 2376, 3306, 5432, 6379, 8080, 9200, 27017})
+_OAUTH2_PROXY_IMG_RE = re.compile(
+    r"(?i)(?:\bFROM\s+|\bimage\s*:\s*[\"']?)[^\s\"']*oauth2[-_]proxy(?:[-_/][^\s:\"']*)?:v?(7\.\d+\.\d+)(?![0-9.])"
+)
+_OAUTH2_PROXY_SKIP_AUTH_RE = re.compile(
+    r"(?i)(?:--skip-auth-(?:route|regex)|OAUTH2_PROXY_SKIP_AUTH_(?:ROUTES|REGEX)|skip_auth_(?:routes|regex))"
+)
+
+
+def _extract_vulnerable_oauth2_proxy_version(line):
+    """OAuth2 Proxy konteyner imaj etiketinde CVE-2026-162896 araligindaki (7.5.1-7.15.4) surumu dondurur."""
+    m = _OAUTH2_PROXY_IMG_RE.search(line or "")
+    if not m:
+        return None
+    ver = m.group(1)
+    try:
+        parts = tuple(int(x) for x in ver.split(".")[:3])
+    except ValueError:
+        return None
+    if len(parts) == 3 and (7, 5, 1) <= parts <= (7, 15, 4):
+        return ver
+    return None
 
 
 def _make_finding(rule_id, category, severity, cwe, title, rel, line, match, fix, meta=None):
@@ -79,6 +100,7 @@ def audit_iac_directory(root_path):
 
             files_checked += 1
             lines = content.splitlines()
+            has_skip_auth = bool(_OAUTH2_PROXY_SKIP_AUTH_RE.search(content))
 
             # 1) CI/CD denetimleri
             if is_ci:
@@ -157,6 +179,19 @@ def audit_iac_directory(root_path):
                                 f"Hassas portları '{hport}' için 127.0.0.1:{hport}:{m_port.group(2)} biçiminde loopback'e kısıtlayın.",
                                 meta={"ports": [hport]},
                             ))
+
+            # 2b) OAuth2 Proxy konteyner imaji CVE-2026-162896 denetimi (Dockerfile / Compose / K8s YAML)
+            if base_fn.startswith("dockerfile") or is_docker or is_yaml:
+                for idx, ln in enumerate(lines, 1):
+                    op_ver = _extract_vulnerable_oauth2_proxy_version(ln)
+                    if op_ver:
+                        suffix = " [skip-auth aktif]" if has_skip_auth else ""
+                        findings.append(_make_finding(
+                            "IAC-PROXY-001", "Konteyner Güvenliği (IaC)", "KRİTİK", "CWE-180",
+                            f"CVE-2026-162896 (CVSS 9.3): Yamasız OAuth2 Proxy İmajı (v{op_ver}){suffix}",
+                            rel, idx, ln.strip(),
+                            "OAuth2 Proxy imajını v7.15.5 veya üstüne yükseltin (GHSA-63jm-59jj-478j) ve --skip-auth-route / --skip-auth-regex muafiyetlerini arka uç yol normalizasyonuyla doğrulayın.",
+                        ))
 
             # 3) Kubernetes YAML denetimleri
             if is_yaml and re.search(r"(?m)^\s*apiVersion\s*:", content) and re.search(r"(?m)^\s*kind\s*:", content):

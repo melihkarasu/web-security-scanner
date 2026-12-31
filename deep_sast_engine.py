@@ -801,6 +801,22 @@ EXTRA_RULES = [
     ("OAUTH-002", "JWT & OAuth", "YÜKSEK", "CWE-601", "OAuth redirect_uri İçin Güvensiz Wildcard veya Regex Eşleşmesi",
      re.compile(r"redirect_uri[s]?\s*[:=]\s*[^;\n]*\*"),
      "OAuth redirect_uri tanımında wildcard (*) kullanılmış; açık yönlendirme üzerinden authorization code çalınabilir."),
+    ("OAUTH-003", "JWT & OAuth", "KRİTİK", "CWE-180",
+     "CVE-2026-162896 (GHSA-63jm-59jj-478j, CVSS 9.3): Yamasız OAuth2 Proxy Sürümü (7.5.1 - 7.15.4)",
+     re.compile(
+         r"(?i)(?:github\.com/oauth2-proxy/oauth2-proxy(?:/v7)?\s+v?|"
+         r"oauth2[-_]proxy(?:/oauth2[-_]proxy)?\s*[:=@]\s*v?)"
+         r"7\.(?:5\.[1-9]\d*|[6-9]\.\d+|1[0-4]\.\d+|15\.[0-4])(?![0-9.])"
+     ),
+     "CVE-2026-162896 (GHSA-63jm-59jj-478j / EUVD-2026-171395 — CVSS 9.3 Kritik): OAuth2 Proxy 7.5.1 ile 7.15.4 arasındaki sürümlerde isAllowedPath() ve GetRequestPath() yol normalizasyonu uyumsuzluğu nedeniyle --skip-auth-route veya --skip-auth-regex tanımlı ortamlarda kimlik doğrulama atlatma (Authentication Bypass) zafiyeti bulunur. OAuth2 Proxy sürümünü v7.15.5 veya üzerine yükseltin ve skip-auth muafiyetlerini daraltın."),
+    ("OAUTH-004", "JWT & OAuth", "YÜKSEK", "CWE-180",
+     "CVE-2026-162896: OAuth2 Proxy Yol Tabanlı Skip-Auth Muafiyeti (--skip-auth-route / --skip-auth-regex)",
+     re.compile(
+         r"(?i)(?:--skip-auth-(?:route|regex)\b|"
+         r"OAUTH2_PROXY_SKIP_AUTH_(?:ROUTES|REGEX)\b|"
+         r"\bskip_auth_(?:routes|regex)\s*[:=])"
+     ),
+     "CVE-2026-162896 (GHSA-63jm-59jj-478j): OAuth2 Proxy 7.5.1–7.15.4 sürümlerinde --skip-auth-route / --skip-auth-regex muafiyetleri kodlanmış nokta segmentleri (%2e%2e/), çift eğik çizgi (//) veya servlet matrix parametreleriyle aşağı akış (downstream) serviste farklı çözümlenerek atlatılabilir. OAuth2 Proxy >= v7.15.5 kullandığınızı ve proxy ile arka uç yol normalizasyonunun tutarlı olduğunu doğrulayın."),
     ("K8S-006", "Kubernetes", "KRİTİK", "CWE-250", "Docker Socket (/var/run/docker.sock) Container İçine Mount Ediliyor",
      re.compile(r"/var/run/docker\.sock"),
      "Container içine docker.sock bağlanması doğrudan host root yetkisi (Container Escape) anlamına gelir."),

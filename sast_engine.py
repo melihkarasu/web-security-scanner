@@ -39,7 +39,8 @@ SAST_CODE_EXTS = {
 SAST_DOCKERFILE_NAMES = {
     "dockerfile", "dockerfile.dev", "dockerfile.prod", "dockerfile.local",
     "php.ini", ".user.ini", ".htaccess", ".nvmrc", ".node-version",
-    ".npmrc", "pip.conf", "nuget.config"
+    ".npmrc", "pip.conf", "nuget.config",
+    "go.mod", "oauth2-proxy.cfg", "oauth2_proxy.cfg"
 }
 
 SAST_MAX_FILE_SIZE = 1024 * 1024   # 1 MB
@@ -1062,6 +1063,49 @@ def check_supply_chain_and_confusion(root_path, npm_deps=None, pip_deps=None):
     return issues
 
 
+LOCAL_GO_ADVISORIES = {
+    "github.com/oauth2-proxy/oauth2-proxy/v7": [
+        ((7, 5, 1), (7, 15, 4), "CVE-2026-162896", ["GHSA-63jm-59jj-478j", "GHSA-f5rx-hcqc-6wxf", "EUVD-2026-171395"],
+         "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:N/SC:N/SI:N/SA:N (9.3 CRITICAL)",
+         "OAuth2 Proxy 7.5.1 before 7.15.5 authentication bypass via skip-auth path matching in isAllowedPath()/GetRequestPath() (Fixed: v7.15.5)",
+         "https://github.com/oauth2-proxy/oauth2-proxy/security/advisories/GHSA-63jm-59jj-478j"),
+    ],
+    "github.com/oauth2-proxy/oauth2-proxy": [
+        ((7, 5, 1), (7, 15, 4), "CVE-2026-162896", ["GHSA-63jm-59jj-478j", "GHSA-f5rx-hcqc-6wxf", "EUVD-2026-171395"],
+         "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:N/SC:N/SI:N/SA:N (9.3 CRITICAL)",
+         "OAuth2 Proxy 7.5.1 before 7.15.5 authentication bypass via skip-auth path matching in isAllowedPath()/GetRequestPath() (Fixed: v7.15.5)",
+         "https://github.com/oauth2-proxy/oauth2-proxy/security/advisories/GHSA-63jm-59jj-478j"),
+    ],
+}
+
+
+def _match_local_go_advisories(name, version):
+    """Çevrimdışı / sıfır-gecikmeli Go güvenlik bültenlerini sürüm aralığına göre eşleştirir."""
+    entries = LOCAL_GO_ADVISORIES.get(str(name or "").strip())
+    if not entries:
+        return []
+    raw_ver = str(version or "").strip().lstrip("vV").split("+", 1)[0].split("-", 1)[0]
+    parts = raw_ver.split(".")
+    if len(parts) < 3:
+        return []
+    try:
+        vt = (int(parts[0]), int(parts[1]), int(parts[2]))
+    except ValueError:
+        return []
+    hits = []
+    for lo, hi, cve_id, aliases, sev, summary, url in entries:
+        if lo <= vt <= hi:
+            hits.append({
+                "id": cve_id,
+                "aliases": list(aliases),
+                "summary": summary,
+                "url": url,
+                "severity": sev,
+                "source": "local-go-advisory",
+            })
+    return hits
+
+
 def check_dependencies_osv(root_path):
     """Proje bağımlılıklarını 8 ekosistemde (npm, PyPI, Go, crates.io, Packagist, RubyGems, Maven, NuGet) OSV veritabanında sorgular."""
     result = {
@@ -1110,44 +1154,68 @@ def check_dependencies_osv(root_path):
         for ecosystem, dep_list in tasks:
             eco_info = {"ecosystem": ecosystem, "total": len(dep_list), "checked": 0, "vulnerable_count": 0}
             for name, version in dep_list:
+                local_hits = _match_local_go_advisories(name, version) if ecosystem == "Go" else []
+                osv_vulns = []
+                checked_ok = False
                 try:
                     data = _osv_query(name, ecosystem, version)
-                    eco_info["checked"] += 1
-                    result["checked"] += 1
-                    vulns = data.get("vulns") or []
-                    if vulns:
-                        eco_info["vulnerable_count"] += 1
-                        vuln_list = []
-                        for v in vulns[:5]:
-                            sev = ""
-                            try:
-                                sevs = v.get("severity") or []
-                                if sevs:
-                                    sev = sevs[0].get("score", "")
-                            except Exception:
-                                pass
-                            url = ""
-                            try:
-                                refs = v.get("references") or []
-                                if refs:
-                                    url = refs[0].get("url", "")
-                            except Exception:
-                                pass
-                            vuln_list.append({
-                                "id": v.get("id", "?"),
-                                "summary": (v.get("summary") or v.get("details", ""))[:200],
-                                "url": url,
-                                "severity": sev
-                            })
-                        result["vulnerable"].append({
-                            "name": name,
-                            "version": version,
-                            "ecosystem": ecosystem,
-                            "vuln_count": len(vulns),
-                            "vulns": vuln_list
-                        })
+                    osv_vulns = data.get("vulns") or []
+                    checked_ok = True
                 except Exception as e:
                     result["errors"].append(f"{name}: {str(e)[:80]}")
+
+                if checked_ok or local_hits:
+                    eco_info["checked"] += 1
+                    result["checked"] += 1
+
+                if osv_vulns or local_hits:
+                    eco_info["vulnerable_count"] += 1
+                    vuln_list = []
+                    seen_ids = set()
+                    for lv in local_hits:
+                        lid = lv.get("id", "?")
+                        seen_ids.add(lid)
+                        for al in (lv.get("aliases") or []):
+                            seen_ids.add(al)
+                        vuln_list.append({
+                            "id": lid,
+                            "summary": lv.get("summary", "")[:200],
+                            "url": lv.get("url", ""),
+                            "severity": lv.get("severity", "")
+                        })
+                    for v in osv_vulns[:5]:
+                        vid = v.get("id", "?")
+                        v_aliases = [a for a in (v.get("aliases") or []) if isinstance(a, str)]
+                        if vid in seen_ids or any(a in seen_ids for a in v_aliases):
+                            continue
+                        seen_ids.add(vid)
+                        sev = ""
+                        try:
+                            sevs = v.get("severity") or []
+                            if sevs:
+                                sev = sevs[0].get("score", "")
+                        except Exception:
+                            pass
+                        url = ""
+                        try:
+                            refs = v.get("references") or []
+                            if refs:
+                                url = refs[0].get("url", "")
+                        except Exception:
+                            pass
+                        vuln_list.append({
+                            "id": vid,
+                            "summary": (v.get("summary") or v.get("details", ""))[:200],
+                            "url": url,
+                            "severity": sev
+                        })
+                    result["vulnerable"].append({
+                        "name": name,
+                        "version": version,
+                        "ecosystem": ecosystem,
+                        "vuln_count": len(vuln_list),
+                        "vulns": vuln_list
+                    })
             result["ecosystems"].append(eco_info)
 
         result["analyzed"] = True
