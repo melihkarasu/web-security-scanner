@@ -1163,6 +1163,74 @@ NPM_SCA_PACKAGE_RULES = {
     },
 }
 
+# --- 31 Aralık 2026 / 1 Ocak 2027 Upstream Güvenlik Radarı Çoklu-Dal NPM CVE Kuralları ---
+NPM_RANGE_PACKAGE_RULES = {
+    "ws": {
+        "rule_id": "SCA-ADV-051",
+        "branches": [
+            ("0.0.0", "5.2.10", "5.2.10"),
+            ("6.0.0", "6.2.9", "6.2.9"),
+            ("7.0.0", "7.5.16", "7.5.16"),
+            ("8.0.0", "8.23.4", "8.23.4"),
+        ],
+        "severity": "YÜKSEK",
+        "cwe": "CWE-409",
+        "cvss": 7.5,
+        "cves": [
+            "CVE-2026-162250", "CVE-2026-162251", "CVE-2026-162252", "CVE-2026-162253",
+            "GHSA-8862-65x6-997w", "GHSA-25qv-j4h4-x525", "GHSA-w7p6-25gg-jppr", "GHSA-rx28-c24h-x234",
+        ],
+        "summary": (
+            "ws paketinde payload sınırı sonrası durdurulmayan sıkıştırma açma DoS (CVE-2026-162250), "
+            "event loop bloklama (CVE-2026-162251), yakalanmayan TypeError (CVE-2026-162252) ve "
+            "tutulan backing buffer bellek tükenmesi (CVE-2026-162253)."
+        ),
+    },
+    "minimatch": {
+        "rule_id": "SCA-ADV-052",
+        "branches": [
+            ("11.0.0", "11.0.23", "11.0.23"),
+        ],
+        "severity": "ORTA",
+        "cwe": "CWE-770",
+        "cvss": 5.9,
+        "cves": ["CVE-2026-162208", "CVE-2026-162209", "GHSA-69rp-mmxg-f33g", "GHSA-x3pc-7mcg-p4r2"],
+        "summary": (
+            "minimatch 11.0.0–11.0.22 sürümlerinde DFA önbellek tahliye bypass'ı ve optimizationLevel:2 "
+            "satır genişletmesi ağırlık hatası nedeniyle aşırı bellek tüketimi (RetireJS 46c1053: >= 11.0.23 / 11.0.31)."
+        ),
+    },
+    "@isaacs/nonrecursive-glob-match": {
+        "rule_id": "SCA-ADV-053",
+        "branches": [
+            ("1.0.1", "1.1.11", "1.1.11"),
+        ],
+        "severity": "ORTA",
+        "cwe": "CWE-770",
+        "cvss": 5.9,
+        "cves": ["CVE-2026-162208", "GHSA-69rp-mmxg-f33g"],
+        "summary": (
+            "@isaacs/nonrecursive-glob-match 1.0.1–1.1.10 sürümlerinde DFA önbellek tahliye bypass'ı "
+            "nedeniyle aşırı bellek tutma zafiyeti (yamalı sürüm: >= 1.1.11)."
+        ),
+    },
+    "glob": {
+        "rule_id": "SCA-ADV-054",
+        "branches": [
+            ("9.2.0", "15.0.14", "15.0.14"),
+        ],
+        "severity": "ORTA",
+        "cwe": "CWE-707",
+        "cvss": 5.3,
+        "cves": ["CVE-2026-162270", "CVE-2026-162268", "GHSA-ph72-6qx5-m2gq", "GHSA-w4g8-mp59-hhc3"],
+        "summary": (
+            "glob 9.2.0–15.0.13 sürümlerinde includeChildMatches:false kaçışsız dizin ignore sızıntısı "
+            "(CVE-2026-162270, yama: >= 15.0.5) ve literal yol öneklerinde childrenIgnored() bypass'ı "
+            "(CVE-2026-162268, yama: >= 15.0.14)."
+        ),
+    },
+}
+
 UNBOUNDED_PINNING_CALL_RE = re.compile(
     r"""(?:ipfs|helia|pinning|filecoinPin|pinService|blockstore|dag)\s*\.\s*(?:pin\s*\.\s*add|addAll|dag\s*\.\s*(?:get|Import|export)|importCar)|\bpinning\.pinByHash\s*\(""",
     re.I,
@@ -1175,6 +1243,7 @@ PINNING_BOUND_GUARD_RE = re.compile(
 
 def _extract_npm_manifest_versions(base_name, content):
     """package.json, package-lock.json ve pnpm-lock.yaml içinden (paket, sürüm, satır, eşleşme) listesi döner."""
+    all_rule_pkgs = set(NPM_SCA_PACKAGE_RULES) | set(NPM_RANGE_PACKAGE_RULES)
     extracted = []
     lines = content.splitlines()
     if base_name == "package.json":
@@ -1184,7 +1253,7 @@ def _extract_npm_manifest_versions(base_name, content):
                 sec_dict = pkg.get(sec)
                 if isinstance(sec_dict, dict):
                     for name, raw_v in sec_dict.items():
-                        if name in NPM_SCA_PACKAGE_RULES and isinstance(raw_v, str):
+                        if name in all_rule_pkgs and isinstance(raw_v, str):
                             line_no = next((i for i, l in enumerate(lines, 1) if f'"{name}"' in l), 1)
                             extracted.append((name, raw_v, line_no, f'"{name}": "{raw_v}"'))
         except Exception:
@@ -1199,20 +1268,20 @@ def _extract_npm_manifest_versions(base_name, content):
                         continue
                     name = key.split("node_modules/")[-1] if "node_modules/" in key else key
                     ver = meta.get("version")
-                    if name in NPM_SCA_PACKAGE_RULES and isinstance(ver, str):
+                    if name in all_rule_pkgs and isinstance(ver, str):
                         line_no = next((i for i, l in enumerate(lines, 1) if f'"{key}"' in l or f'"{name}"' in l), 1)
                         extracted.append((name, ver, line_no, f'{key}@{ver}'))
             deps_v1 = lock.get("dependencies")
             if isinstance(deps_v1, dict):
                 for name, meta in deps_v1.items():
                     ver = meta.get("version") if isinstance(meta, dict) else None
-                    if name in NPM_SCA_PACKAGE_RULES and isinstance(ver, str):
+                    if name in all_rule_pkgs and isinstance(ver, str):
                         line_no = next((i for i, l in enumerate(lines, 1) if f'"{name}"' in l), 1)
                         extracted.append((name, ver, line_no, f'"{name}": "{ver}"'))
         except Exception:
             pass
     elif base_name == "pnpm-lock.yaml":
-        for pkg_name in NPM_SCA_PACKAGE_RULES:
+        for pkg_name in all_rule_pkgs:
             # pnpm v6/v9 formatları: /filecoin-pin@1.1.0: veya 'filecoin-pin@1.1.0': veya filecoin-pin: version: 1.1.0
             rx_inline = re.compile(rf"""['"/@]?{re.escape(pkg_name)}@(\d+\.\d+\.\d+)""")
             for idx, line in enumerate(lines, 1):
@@ -1230,6 +1299,14 @@ def _extract_npm_manifest_versions(base_name, content):
     return extracted
 
 
+def _match_npm_range_branch(raw_v, branches):
+    clean_v = str(raw_v or "").strip().lstrip("vV^~= ")
+    for lo, hi, patched in branches:
+        if not _ver_lt(clean_v, lo) and _ver_lt(clean_v, hi):
+            return patched
+    return None
+
+
 def scan_npm_sca_advisories_in_file(rel_path, content):
     """package.json, package-lock.json, pnpm-lock.yaml ve Web3/IPFS kaynak kodlarında CVE-2026-62300 / zod denetimi yapar."""
     findings = []
@@ -1241,33 +1318,54 @@ def scan_npm_sca_advisories_in_file(rel_path, content):
         seen = set()
         for pkg_name, raw_v, line_no, match_str in _extract_npm_manifest_versions(base_name, content):
             rule = NPM_SCA_PACKAGE_RULES.get(pkg_name)
-            if not rule:
-                continue
-            patched_by_major = rule.get("patched_by_major") or {}
-            major = str(raw_v).lstrip("^~>=<vV ").split(".", 1)[0]
-            if major in patched_by_major and not _ver_lt(raw_v, patched_by_major[major]):
-                continue
-            if _ver_lt(raw_v, rule["below"]):
-                dedup_key = (pkg_name, raw_v)
-                if dedup_key in seen:
-                    continue
-                seen.add(dedup_key)
-                cve_str = ", ".join(rule["cves"])
-                findings.append({
-                    "rule_id": rule["rule_id"],
-                    "category": "Bağımlılık & SCA Güvenliği",
-                    "severity": rule["severity"],
-                    "cwe": rule["cwe"],
-                    "cvss": rule["cvss"],
-                    "title": f"Zafiyetli NPM Paketi: {pkg_name}@{raw_v} ({cve_str})",
-                    "file": rel_path,
-                    "line": line_no,
-                    "match": match_str,
-                    "description": rule["summary"],
-                    "fix": f"{pkg_name} bağımlılığını yamalı sürüme yükseltin: npm install {pkg_name}@>={rule['patched']}",
-                    "analyzer": "npm_sca_advisory",
-                    "verified": True,
-                })
+            if rule:
+                patched_by_major = rule.get("patched_by_major") or {}
+                major = str(raw_v).lstrip("^~>=<vV ").split(".", 1)[0]
+                in_patched_major = major in patched_by_major and not _ver_lt(raw_v, patched_by_major[major])
+                if not in_patched_major and _ver_lt(raw_v, rule["below"]):
+                    dedup_key = (rule["rule_id"], pkg_name, raw_v)
+                    if dedup_key not in seen:
+                        seen.add(dedup_key)
+                        cve_str = ", ".join(rule["cves"])
+                        findings.append({
+                            "rule_id": rule["rule_id"],
+                            "category": "Bağımlılık & SCA Güvenliği",
+                            "severity": rule["severity"],
+                            "cwe": rule["cwe"],
+                            "cvss": rule["cvss"],
+                            "title": f"Zafiyetli NPM Paketi: {pkg_name}@{raw_v} ({cve_str})",
+                            "file": rel_path,
+                            "line": line_no,
+                            "match": match_str,
+                            "description": rule["summary"],
+                            "fix": f"{pkg_name} bağımlılığını yamalı sürüme yükseltin: npm install {pkg_name}@>={rule['patched']}",
+                            "analyzer": "npm_sca_advisory",
+                            "verified": True,
+                        })
+
+            range_rule = NPM_RANGE_PACKAGE_RULES.get(pkg_name)
+            if range_rule:
+                patched = _match_npm_range_branch(raw_v, range_rule["branches"])
+                if patched:
+                    dedup_key = (range_rule["rule_id"], pkg_name, raw_v)
+                    if dedup_key not in seen:
+                        seen.add(dedup_key)
+                        cve_str = ", ".join(range_rule["cves"][:4])
+                        findings.append({
+                            "rule_id": range_rule["rule_id"],
+                            "category": "Bağımlılık & SCA Güvenliği",
+                            "severity": range_rule["severity"],
+                            "cwe": range_rule["cwe"],
+                            "cvss": range_rule["cvss"],
+                            "title": f"Zafiyetli NPM Paketi: {pkg_name}@{raw_v} ({cve_str})",
+                            "file": rel_path,
+                            "line": line_no,
+                            "match": match_str,
+                            "description": range_rule["summary"],
+                            "fix": f"{pkg_name} bağımlılığını yamalı sürüme yükseltin: npm install {pkg_name}@>={patched}",
+                            "analyzer": "npm_sca_advisory",
+                            "verified": True,
+                        })
 
     if low_path.endswith((".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs")):
         for idx, line in enumerate(lines, 1):
@@ -1637,6 +1735,32 @@ def scan_npm_sca_advisories_in_file(rel_path, content):
                         "çalışma dizini yolunda {} karakterleri varsa ignore kuralları sessizce atlatılabilir."
                     ),
                     "fix": "glob >= 14.0.6 (ve minimatch >= 11.0.10) sürümüne güncelleyin; dinamik cwd yollarında glob özel karakterlerini ({}) doğrulayın/kaçırın.",
+                    "analyzer": "npm_sca_advisory",
+                    "verified": True,
+                })
+
+        # 15b) glob includeChildMatches:false + dinamik ignore kaçışsız dizin adı riski (CVE-2026-162270)
+        if re.search(r"""\bincludeChildMatches\s*:\s*false\b""", content) and re.search(
+            r"""\bignore\s*:\s*(?:\[?\s*`[^`]*\$\{|\[?\s*[A-Za-z_$][A-Za-z0-9_$.]*\s*(?:\+|,|\]))""",
+            content,
+        ):
+            if not re.search(r"""\b(?:escape|globEscape|escapeGlob|minimatch\.escape)\s*\(""", content):
+                line_no = next((i for i, l in enumerate(lines, 1) if "includeChildMatches" in l), 1)
+                findings.append({
+                    "rule_id": "SCA-ADV-055",
+                    "category": "Dosya Yol Filtreleme Güvenliği (CVE-2026-162270)",
+                    "severity": "ORTA",
+                    "cwe": "CWE-707",
+                    "cvss": 5.3,
+                    "title": "glob includeChildMatches:false Dinamik ignore Deseninde Kaçış Eksikliği (CVE-2026-162270)",
+                    "file": rel_path,
+                    "line": line_no,
+                    "match": lines[line_no - 1].strip()[:120] if lines else "includeChildMatches: false",
+                    "description": (
+                        "includeChildMatches: false ile dinamik dizin adı ignore desenine kaçışsız ekleniyor. "
+                        "glob <= 15.0.4 sürümlerinde özel karakter içeren dizin adları alt dizin sızıntısına ve kardeş dizin bastırmasına yol açabilir."
+                    ),
+                    "fix": "glob >= 15.0.14 sürümüne yükseltin ve dinamik dizin adlarını ignore desenine eklemeden önce minimatch.escape() / glob escape ile kaçırın.",
                     "analyzer": "npm_sca_advisory",
                     "verified": True,
                 })

@@ -344,11 +344,23 @@ class JsCveScannerTests(unittest.TestCase):
                 "tar": "8.0.0",
                 "websocket-driver": "0.8.3",
                 "engine.io": "6.6.13",
-                "glob": "14.0.6",
-                "minimatch": "11.0.10",
+                "glob": "15.0.14",
+                "minimatch": "11.0.23",
             }
         })
         self.assertEqual(js_cve_scanner.scan_file_for_js_cves("package.json", pkg_patched, allow_network=False), [])
+
+        # glob@14.0.6 ve minimatch@11.0.10 eski kurallari (039/040) tetiklemez, yeni 31 Aralik kurallarini (054/052) tetikler
+        f_mid = js_cve_scanner.scan_file_for_js_cves(
+            "package.json",
+            json.dumps({"dependencies": {"glob": "14.0.6", "minimatch": "11.0.10"}}),
+            allow_network=False,
+        )
+        mid_ids = {f["rule_id"] for f in f_mid}
+        self.assertNotIn("SCA-ADV-039", mid_ids)
+        self.assertNotIn("SCA-ADV-040", mid_ids)
+        self.assertIn("SCA-ADV-054", mid_ids)
+        self.assertIn("SCA-ADV-052", mid_ids)
 
         # 3. Code-level SAST checks (SCA-ADV-041..043)
         f_vue = js_cve_scanner.scan_file_for_js_cves(

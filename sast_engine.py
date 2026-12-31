@@ -1106,6 +1106,113 @@ def _match_local_go_advisories(name, version):
     return hits
 
 
+LOCAL_NPM_ADVISORIES = {
+    "ws": [
+        ([(2, 0, 0), (5, 2, 9)], "CVE-2026-162250", ["GHSA-8862-65x6-997w"], "CVSS:3.1 7.5 HIGH",
+         "ws: DoS via unaborted decompression after payload limit exceeded (Fixed: 5.2.10 / 6.2.9 / 7.5.16 / 8.23.4)",
+         "https://github.com/advisories/GHSA-8862-65x6-997w"),
+        ([(6, 0, 0), (6, 2, 8)], "CVE-2026-162250", ["GHSA-8862-65x6-997w"], "CVSS:3.1 7.5 HIGH",
+         "ws: DoS via unaborted decompression after payload limit exceeded (Fixed: 5.2.10 / 6.2.9 / 7.5.16 / 8.23.4)",
+         "https://github.com/advisories/GHSA-8862-65x6-997w"),
+        ([(7, 0, 0), (7, 5, 15)], "CVE-2026-162250", ["GHSA-8862-65x6-997w"], "CVSS:3.1 7.5 HIGH",
+         "ws: DoS via unaborted decompression after payload limit exceeded (Fixed: 5.2.10 / 6.2.9 / 7.5.16 / 8.23.4)",
+         "https://github.com/advisories/GHSA-8862-65x6-997w"),
+        ([(8, 0, 0), (8, 23, 3)], "CVE-2026-162250", ["GHSA-8862-65x6-997w"], "CVSS:3.1 7.5 HIGH",
+         "ws: DoS via unaborted decompression after payload limit exceeded (Fixed: 5.2.10 / 6.2.9 / 7.5.16 / 8.23.4)",
+         "https://github.com/advisories/GHSA-8862-65x6-997w"),
+        ([(2, 0, 0), (5, 2, 9)], "CVE-2026-162251", ["GHSA-25qv-j4h4-x525"], "CVSS:3.1 7.5 HIGH",
+         "ws: DoS via event loop blocking when parsing WebSocket frames (Fixed: 5.2.10 / 6.2.9 / 7.5.16 / 8.23.4)",
+         "https://github.com/advisories/GHSA-25qv-j4h4-x525"),
+        ([(6, 0, 0), (6, 2, 8)], "CVE-2026-162251", ["GHSA-25qv-j4h4-x525"], "CVSS:3.1 7.5 HIGH",
+         "ws: DoS via event loop blocking when parsing WebSocket frames (Fixed: 5.2.10 / 6.2.9 / 7.5.16 / 8.23.4)",
+         "https://github.com/advisories/GHSA-25qv-j4h4-x525"),
+        ([(7, 0, 0), (7, 5, 15)], "CVE-2026-162251", ["GHSA-25qv-j4h4-x525"], "CVSS:3.1 7.5 HIGH",
+         "ws: DoS via event loop blocking when parsing WebSocket frames (Fixed: 5.2.10 / 6.2.9 / 7.5.16 / 8.23.4)",
+         "https://github.com/advisories/GHSA-25qv-j4h4-x525"),
+        ([(8, 0, 0), (8, 23, 3)], "CVE-2026-162251", ["GHSA-25qv-j4h4-x525"], "CVSS:3.1 7.5 HIGH",
+         "ws: DoS via event loop blocking when parsing WebSocket frames (Fixed: 5.2.10 / 6.2.9 / 7.5.16 / 8.23.4)",
+         "https://github.com/advisories/GHSA-25qv-j4h4-x525"),
+        ([(5, 0, 0), (5, 2, 8)], "CVE-2026-162252", ["GHSA-w7p6-25gg-jppr"], "CVSS:3.1 7.5 HIGH",
+         "ws: DoS via uncaught TypeError when parsing WebSocket frames (Fixed: 5.2.9 / 6.2.8 / 7.5.15 / 8.23.2)",
+         "https://github.com/advisories/GHSA-w7p6-25gg-jppr"),
+        ([(6, 0, 0), (6, 2, 7)], "CVE-2026-162252", ["GHSA-w7p6-25gg-jppr"], "CVSS:3.1 7.5 HIGH",
+         "ws: DoS via uncaught TypeError when parsing WebSocket frames (Fixed: 5.2.9 / 6.2.8 / 7.5.15 / 8.23.2)",
+         "https://github.com/advisories/GHSA-w7p6-25gg-jppr"),
+        ([(7, 0, 0), (7, 5, 14)], "CVE-2026-162252", ["GHSA-w7p6-25gg-jppr"], "CVSS:3.1 7.5 HIGH",
+         "ws: DoS via uncaught TypeError when parsing WebSocket frames (Fixed: 5.2.9 / 6.2.8 / 7.5.15 / 8.23.2)",
+         "https://github.com/advisories/GHSA-w7p6-25gg-jppr"),
+        ([(8, 0, 0), (8, 23, 1)], "CVE-2026-162252", ["GHSA-w7p6-25gg-jppr"], "CVSS:3.1 7.5 HIGH",
+         "ws: DoS via uncaught TypeError when parsing WebSocket frames (Fixed: 5.2.9 / 6.2.8 / 7.5.15 / 8.23.2)",
+         "https://github.com/advisories/GHSA-w7p6-25gg-jppr"),
+        ([(0, 0, 0), (5, 2, 8)], "CVE-2026-162253", ["GHSA-rx28-c24h-x234"], "CVSS:3.1 7.5 HIGH",
+         "ws: Memory exhaustion DoS via retained backing buffers (Fixed: 5.2.9 / 6.2.8 / 7.5.15 / 8.23.2)",
+         "https://github.com/advisories/GHSA-rx28-c24h-x234"),
+        ([(6, 0, 0), (6, 2, 7)], "CVE-2026-162253", ["GHSA-rx28-c24h-x234"], "CVSS:3.1 7.5 HIGH",
+         "ws: Memory exhaustion DoS via retained backing buffers (Fixed: 5.2.9 / 6.2.8 / 7.5.15 / 8.23.2)",
+         "https://github.com/advisories/GHSA-rx28-c24h-x234"),
+        ([(7, 0, 0), (7, 5, 14)], "CVE-2026-162253", ["GHSA-rx28-c24h-x234"], "CVSS:3.1 7.5 HIGH",
+         "ws: Memory exhaustion DoS via retained backing buffers (Fixed: 5.2.9 / 6.2.8 / 7.5.15 / 8.23.2)",
+         "https://github.com/advisories/GHSA-rx28-c24h-x234"),
+        ([(8, 0, 0), (8, 23, 1)], "CVE-2026-162253", ["GHSA-rx28-c24h-x234"], "CVSS:3.1 7.5 HIGH",
+         "ws: Memory exhaustion DoS via retained backing buffers (Fixed: 5.2.9 / 6.2.8 / 7.5.15 / 8.23.2)",
+         "https://github.com/advisories/GHSA-rx28-c24h-x234"),
+    ],
+    "minimatch": [
+        ([(11, 0, 0), (11, 0, 22)], "CVE-2026-162208", ["GHSA-69rp-mmxg-f33g"], "CVSS:3.1 5.9 MEDIUM",
+         "minimatch: DFA cache eviction bypass causes excessive memory retention (Fixed: 11.0.23)",
+         "https://github.com/advisories/GHSA-69rp-mmxg-f33g"),
+        ([(11, 0, 8), (11, 0, 13)], "CVE-2026-162209", ["GHSA-x3pc-7mcg-p4r2"], "CVSS:3.1 5.9 MEDIUM",
+         "minimatch: cache weight ignores optimizationLevel:2 row expansion exhausting heap (Fixed: 11.0.14)",
+         "https://github.com/advisories/GHSA-x3pc-7mcg-p4r2"),
+    ],
+    "@isaacs/nonrecursive-glob-match": [
+        ([(1, 0, 1), (1, 1, 10)], "CVE-2026-162208", ["GHSA-69rp-mmxg-f33g"], "CVSS:3.1 5.9 MEDIUM",
+         "@isaacs/nonrecursive-glob-match: DFA cache eviction bypass memory retention (Fixed: 1.1.11)",
+         "https://github.com/advisories/GHSA-69rp-mmxg-f33g"),
+    ],
+    "glob": [
+        ([(10, 4, 0), (15, 0, 4)], "CVE-2026-162270", ["GHSA-ph72-6qx5-m2gq"], "MEDIUM",
+         "glob: includeChildMatches:false unescaped directory ignore leaks children & suppresses siblings (Fixed: 15.0.5)",
+         "https://github.com/advisories/GHSA-ph72-6qx5-m2gq"),
+        ([(9, 2, 0), (15, 0, 13)], "CVE-2026-162268", ["GHSA-w4g8-mp59-hhc3"], "CVSS:3.1 3.7 LOW",
+         "glob: Bypass of childrenIgnored() in GlobWalker.#step() for literal path prefixes (Fixed: 15.0.14)",
+         "https://github.com/advisories/GHSA-w4g8-mp59-hhc3"),
+    ],
+}
+
+
+def _match_local_npm_advisories(name, version):
+    """Çevrimdışı / sıfır-gecikmeli npm güvenlik bültenlerini çoklu sürüm aralıklarına göre eşleştirir."""
+    entries = LOCAL_NPM_ADVISORIES.get(str(name or "").strip())
+    if not entries:
+        return []
+    raw = str(version or "").strip().lstrip("vV^~= ")
+    if not raw or "-" in raw.split("+", 1)[0]:
+        return []
+    core = raw.split("+", 1)[0]
+    parts = core.split(".")
+    if len(parts) < 3:
+        return []
+    try:
+        vt = (int(parts[0]), int(parts[1]), int(parts[2]))
+    except ValueError:
+        return []
+    hits = []
+    seen = set()
+    for (lo, hi), cve_id, aliases, sev, summary, url in entries:
+        if lo <= vt <= hi and cve_id not in seen:
+            seen.add(cve_id)
+            hits.append({
+                "id": cve_id,
+                "aliases": list(aliases),
+                "summary": summary,
+                "url": url,
+                "severity": sev,
+                "source": "local-npm-advisory",
+            })
+    return hits
+
+
 def check_dependencies_osv(root_path):
     """Proje bağımlılıklarını 8 ekosistemde (npm, PyPI, Go, crates.io, Packagist, RubyGems, Maven, NuGet) OSV veritabanında sorgular."""
     result = {
@@ -1154,7 +1261,12 @@ def check_dependencies_osv(root_path):
         for ecosystem, dep_list in tasks:
             eco_info = {"ecosystem": ecosystem, "total": len(dep_list), "checked": 0, "vulnerable_count": 0}
             for name, version in dep_list:
-                local_hits = _match_local_go_advisories(name, version) if ecosystem == "Go" else []
+                if ecosystem == "Go":
+                    local_hits = _match_local_go_advisories(name, version)
+                elif ecosystem == "npm":
+                    local_hits = _match_local_npm_advisories(name, version)
+                else:
+                    local_hits = []
                 osv_vulns = []
                 checked_ok = False
                 try:

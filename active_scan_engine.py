@@ -1986,6 +1986,7 @@ def run_active_scan(base_url, modules=None, options=None):
         checkpoint_store = policy_checkpoint.ScanCheckpointStore(db_path=opts.get("checkpoint_db"))
         if opts.get("resume_scan_id"):
             checkpoint_scan_id = str(opts["resume_scan_id"])
+            checkpoint_store.verify_resume_target(checkpoint_scan_id, scan_url)
             completed_set = checkpoint_store.completed_modules(checkpoint_scan_id)
             findings.extend(checkpoint_store.load_findings(checkpoint_scan_id))
         else:

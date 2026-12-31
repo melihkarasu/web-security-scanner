@@ -35,6 +35,34 @@ def _deterministic_patch_line(line_text, rule_id):
     oauth2_proxy_re = r"(?i)(oauth2[-_]proxy(?:[-_/][^\s:\"']*)?(?:\s+|[:=@])\s*v?)7\.(?:5\.[1-9]\d*|[6-9]\.\d+|1[0-4]\.\d+|15\.[0-4])(?![0-9.])"
     if re.search(oauth2_proxy_re, line_text):
         return re.sub(oauth2_proxy_re, r"\g<1>7.15.5", line_text), "OAuth2 Proxy sürümü yamalı 7.15.5 sürümüne yükseltildi (CVE-2026-162896)"
+    ws_pkg_m = re.search(r'("ws"\s*:\s*")([\^~>=<]*)(\d+)\.(\d+)\.(\d+)(")', line_text)
+    if ws_pkg_m:
+        maj, minor, patch = int(ws_pkg_m.group(3)), int(ws_pkg_m.group(4)), int(ws_pkg_m.group(5))
+        ws_targets = {5: (5, 2, 10), 6: (6, 2, 9), 7: (7, 5, 16), 8: (8, 23, 4)}
+        if maj in ws_targets and (maj, minor, patch) < ws_targets[maj]:
+            tgt = ".".join(map(str, ws_targets[maj]))
+            return re.sub(r'("ws"\s*:\s*"[\^~>=<]*)\d+\.\d+\.\d+(")', rf"\g<1>{tgt}\g<2>", line_text), f"ws sürümü {tgt} olarak yükseltildi (CVE-2026-162250..53)"
+    mm_m = re.search(r'("minimatch"\s*:\s*"[\^~>=<]*)(11\.0\.(?:[0-9]|1[0-9]|2[0-2]))(")', line_text)
+    if mm_m:
+        return re.sub(r'("minimatch"\s*:\s*"[\^~>=<]*)11\.0\.(?:[0-9]|1[0-9]|2[0-2])(")', r"\g<1>11.0.23\g<2>", line_text), "minimatch sürümü 11.0.23 olarak yükseltildi (CVE-2026-162208..09)"
+    ngm_m = re.search(r'("@isaacs/nonrecursive-glob-match"\s*:\s*"[\^~>=<]*)(1\.(?:0\.[1-9]\d*|1\.(?:[0-9]|10)))(")', line_text)
+    if ngm_m:
+        return re.sub(r'("@isaacs/nonrecursive-glob-match"\s*:\s*"[\^~>=<]*)1\.(?:0\.[1-9]\d*|1\.(?:[0-9]|10))(")', r"\g<1>1.1.11\g<2>", line_text), "@isaacs/nonrecursive-glob-match sürümü 1.1.11 olarak yükseltildi (CVE-2026-162208)"
+    glob_m = re.search(r'("glob"\s*:\s*"[\^~>=<]*)(\d+)\.(\d+)\.(\d+)(")', line_text)
+    if glob_m:
+        gt = (int(glob_m.group(2)), int(glob_m.group(3)), int(glob_m.group(4)))
+        if (9, 2, 0) <= gt < (15, 0, 14):
+            return re.sub(r'("glob"\s*:\s*"[\^~>=<]*)\d+\.\d+\.\d+(")', r"\g<1>15.0.14\g<2>", line_text), "glob sürümü 15.0.14 olarak yükseltildi (CVE-2026-162268/70)"
+    if rule_id == "WS-SEC-002" or re.search(r"new\s+(?:ws\.)?WebSocket(?:\.Server|Server)\s*\(\s*\{", line_text):
+        if "maxPayload" not in line_text and "perMessageDeflate" not in line_text:
+            patched = re.sub(
+                r"(new\s+(?:ws\.)?WebSocket(?:\.Server|Server)\s*\(\s*\{)",
+                r"\g<1> maxPayload: 1048576, perMessageDeflate: false,",
+                line_text,
+                count=1,
+            )
+            if patched != line_text:
+                return patched, "WebSocketServer maxPayload ve perMessageDeflate: false sınırları eklendi (CVE-2026-162250..53)"
     if "shell=True" in line_text:
         return line_text.replace("shell=True", "shell=False"), "subprocess shell=False yapıldı"
     return None, None

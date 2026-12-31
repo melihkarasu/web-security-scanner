@@ -11,6 +11,7 @@ import os
 import sqlite3
 import time
 import tomllib
+import urllib.parse
 
 from scan_history import finding_fingerprint
 
@@ -20,6 +21,17 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 def _default_checkpoint_db():
     custom = os.environ.get("WSS_CHECKPOINT_DB", "").strip()
     return custom or os.path.join(APP_DIR, "data", "scan_checkpoints.sqlite3")
+
+
+def _normalize_target(target):
+    raw = str(target or "").strip()
+    if not raw:
+        return ""
+    if "://" in raw:
+        p = urllib.parse.urlparse(raw)
+        path = (p.path or "").rstrip("/")
+        return f"{p.scheme.lower()}://{p.netloc.lower()}{path}"
+    return raw.rstrip("/")
 
 
 class ScanCheckpointStore:
@@ -55,17 +67,69 @@ class ScanCheckpointStore:
             pass
         return conn
 
-    def mark_module(self, scan_id, target, module, status="done", findings=None):
+    def _connect_ro(self):
+        abs_path = os.path.abspath(self.db_path).replace("\\", "/")
+        uri_path = urllib.parse.quote(abs_path, safe="/:")
+        conn = sqlite3.connect(f"file:{uri_path}?mode=ro", uri=True, timeout=5)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def verify_resume_target(self, scan_id, expected_target):
+        """Resume edilen scan_id kaydinin beklenen hedefle eslestigini salt-okunur dogrular."""
+        if not os.path.isfile(self.db_path):
+            return True
+        norm_expected = _normalize_target(expected_target)
+        conn = self._connect_ro()
+        try:
+            rows = conn.execute(
+                "SELECT DISTINCT target FROM scan_checkpoints WHERE scan_id = ?",
+                (str(scan_id),),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return True
+        finally:
+            conn.close()
+        for r in rows:
+            rec_target = _normalize_target(r["target"])
+            if rec_target and norm_expected and rec_target != norm_expected:
+                raise ValueError(
+                    f"Checkpoint hedef uyusmazligi (scan_id={scan_id}): beklenen={norm_expected}, kayitli={rec_target}"
+                )
+        return True
+
+    def mark_module(self, scan_id, target, module, status="done", findings=None, allow_overwrite=False):
         conn = self._connect()
         try:
-            conn.execute(
-                "INSERT INTO scan_checkpoints (scan_id, target, module, status, findings_json, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?) "
-                "ON CONFLICT(scan_id, module) DO UPDATE SET "
-                "status=excluded.status, findings_json=excluded.findings_json, updated_at=excluded.updated_at",
-                (str(scan_id), str(target), str(module), str(status),
-                 json.dumps(findings or [], ensure_ascii=False), int(time.time())),
-            )
+            norm_target = _normalize_target(target)
+            existing = conn.execute(
+                "SELECT DISTINCT target FROM scan_checkpoints WHERE scan_id = ?",
+                (str(scan_id),),
+            ).fetchall()
+            for r in existing:
+                rec_target = _normalize_target(r["target"])
+                if rec_target and norm_target and rec_target != norm_target:
+                    raise ValueError(
+                        f"Checkpoint hedef degistirilemez (scan_id={scan_id}): kayitli={rec_target}, yeni={norm_target}"
+                    )
+            if allow_overwrite:
+                conn.execute(
+                    "INSERT INTO scan_checkpoints (scan_id, target, module, status, findings_json, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT(scan_id, module) DO UPDATE SET "
+                    "status=excluded.status, findings_json=excluded.findings_json, updated_at=excluded.updated_at",
+                    (str(scan_id), str(target), str(module), str(status),
+                     json.dumps(findings or [], ensure_ascii=False), int(time.time())),
+                )
+            else:
+                conn.execute(
+                    "INSERT INTO scan_checkpoints (scan_id, target, module, status, findings_json, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT(scan_id, module) DO UPDATE SET "
+                    "status=excluded.status, findings_json=excluded.findings_json, updated_at=excluded.updated_at "
+                    "WHERE scan_checkpoints.status != 'done'",
+                    (str(scan_id), str(target), str(module), str(status),
+                     json.dumps(findings or [], ensure_ascii=False), int(time.time())),
+                )
             conn.commit()
         finally:
             conn.close()
@@ -73,20 +137,22 @@ class ScanCheckpointStore:
     def completed_modules(self, scan_id):
         if not os.path.isfile(self.db_path):
             return set()
-        conn = self._connect()
+        conn = self._connect_ro()
         try:
             rows = conn.execute(
                 "SELECT module FROM scan_checkpoints WHERE scan_id = ? AND status = 'done'",
                 (str(scan_id),),
             ).fetchall()
             return {r["module"] for r in rows}
+        except sqlite3.OperationalError:
+            return set()
         finally:
             conn.close()
 
     def load_findings(self, scan_id):
         if not os.path.isfile(self.db_path):
             return []
-        conn = self._connect()
+        conn = self._connect_ro()
         try:
             rows = conn.execute(
                 "SELECT findings_json FROM scan_checkpoints WHERE scan_id = ? AND status = 'done'",
@@ -101,13 +167,15 @@ class ScanCheckpointStore:
                 except ValueError:
                     pass
             return out
+        except sqlite3.OperationalError:
+            return []
         finally:
             conn.close()
 
     def list_scans(self, limit=20):
         if not os.path.isfile(self.db_path):
             return []
-        conn = self._connect()
+        conn = self._connect_ro()
         try:
             rows = conn.execute(
                 "SELECT scan_id, target, COUNT(*) AS modules_done, MAX(updated_at) AS updated_at "
@@ -116,6 +184,8 @@ class ScanCheckpointStore:
                 (int(limit),),
             ).fetchall()
             return [dict(r) for r in rows]
+        except sqlite3.OperationalError:
+            return []
         finally:
             conn.close()
 

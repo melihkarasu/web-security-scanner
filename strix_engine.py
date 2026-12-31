@@ -70,9 +70,166 @@ CAIDO_HTTPQL_GRAMMAR_PROMPT = (
     "- Validate every generated remediation patch (no secret leakage, no dangerous sink regressions) before attaching it to the recorded finding.\n"
     "AUXILIARY PROXY & MCP BRIDGE ISOLATION (Strix aa66dc2 / CVE-2026-59726):\n"
     "- Keep any ncat fallback proxy, local helper listener, or MCP bridge strictly loopback-only (127.0.0.1 / ::1); NEVER bind to 0.0.0.0 or expose unauthenticated SSE/JSON-RPC ports.\n"
+    "RESUME MOUNT GUARD & READ-ONLY RUN RECORDS (Strix 0477eb6 / #1888):\n"
+    "- Revalidate restored repository paths, working directories, and mounts from run.json before resuming a scan; reject forbidden system trees (/etc, /proc, /sys, /dev, /run, /var/run, /root, /boot) and mount strix_runs/ records strictly read-only (ro).\n"
 )
 
 _LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
+
+FORBIDDEN_RESUME_MOUNT_TREES = (
+    "/etc",
+    "/proc",
+    "/sys",
+    "/dev",
+    "/run",
+    "/var/run",
+    "/root",
+    "/boot",
+)
+_WINDOWS_FORBIDDEN_TREES = ("c:\\windows\\system32",)
+
+
+def _is_under_tree(raw_path: str, real_path: str, tree: str) -> bool:
+    raw_norm = str(raw_path or "").replace("\\", "/").rstrip("/")
+    tree_norm = str(tree or "").replace("\\", "/").rstrip("/")
+    if raw_norm == tree_norm or raw_norm.startswith(tree_norm + "/"):
+        return True
+    real_norm = str(real_path or "").replace("\\", "/").rstrip("/")
+    if real_norm == tree_norm or real_norm.startswith(tree_norm + "/"):
+        return True
+    return False
+
+
+def _is_forbidden_mount_path(path_str: str) -> bool:
+    raw = str(path_str or "").strip()
+    if not raw:
+        return False
+    low_raw = raw.lower()
+    real_low = os.path.realpath(raw).lower()
+    for tree in FORBIDDEN_RESUME_MOUNT_TREES:
+        if _is_under_tree(low_raw, real_low, tree):
+            return True
+    for wtree in _WINDOWS_FORBIDDEN_TREES:
+        if real_low == wtree or real_low.startswith(wtree + "\\"):
+            return True
+    return False
+
+
+def _is_inside_strix_runs(path_str: str) -> bool:
+    norm = os.path.realpath(str(path_str or "")).replace("\\", "/").lower()
+    raw_norm = str(path_str or "").replace("\\", "/").lower()
+    return ("/strix_runs/" in norm or norm.endswith("/strix_runs")
+            or "/strix_runs/" in raw_norm or raw_norm.endswith("/strix_runs"))
+
+
+def resolve_strix_mount_mode(source_path: str, requested_mode: str = "rw") -> str:
+    """Strix 0477eb6 (#1888): strix_runs/ içindeki kaynakları zorunlu olarak salt-okunur (ro) bağlar."""
+    raw = str(source_path or "").strip()
+    if not raw or any(ord(ch) < 32 for ch in raw):
+        raise ValueError("Geçersiz mount kaynak yolu.")
+    if _is_forbidden_mount_path(raw):
+        raise ValueError(f"Yasaklı sistem dizini mount edilemez: {raw}")
+    if _is_inside_strix_runs(raw):
+        return "ro"
+    mode = str(requested_mode or "rw").strip().lower()
+    return "ro" if mode == "ro" else "rw"
+
+
+def validate_strix_resume_mount_guard(run_dir: str, runs_base: str) -> dict:
+    """Strix 0477eb6 (#1888) uyarlaması: --resume öncesi run.json içindeki yolları ve mount'ları yeniden doğrular."""
+    if not run_dir or not runs_base:
+        return {"valid": False, "reason": "run_dir veya runs_base eksik.", "readonly_run_records_required": True}
+    real_base = os.path.realpath(runs_base)
+    real_run = os.path.realpath(run_dir)
+    try:
+        if os.path.commonpath([real_base, real_run]) != real_base or real_run == real_base:
+            return {"valid": False, "reason": "Resume dizini STRIX_WORKSPACE dışına çıkıyor.", "readonly_run_records_required": True}
+    except ValueError:
+        return {"valid": False, "reason": "Resume dizini geçersiz veya farklı sürücüde.", "readonly_run_records_required": True}
+
+    rel_parts = os.path.relpath(real_run, real_base).replace("\\", "/").split("/")
+    if len(rel_parts) != 3 or rel_parts[1] != "strix_runs" or ".." in rel_parts:
+        return {"valid": False, "reason": "Resume dizin yapısı <scan_id>/strix_runs/<run_name> olmalıdır.", "readonly_run_records_required": True}
+
+    workspace_dir = os.path.dirname(os.path.dirname(real_run))
+    real_workspace = os.path.realpath(workspace_dir)
+    rec = _read_json_file(os.path.join(real_run, "run.json"), {})
+    if not isinstance(rec, dict):
+        return {"valid": False, "reason": "run.json geçerli bir JSON nesnesi değil.", "readonly_run_records_required": True}
+
+    readonly_required = False
+
+    def _is_local_ref(val: str) -> bool:
+        s = val.strip()
+        if not s or "://" in s or s.startswith("git@"):
+            return False
+        return (s.startswith(("/", "./", "../", "~/", "\\"))
+                or bool(re.match(r"^[A-Za-z]:[\\/]", s)))
+
+    # 1) targets_info ve working_directory kontrolü
+    for ti in (rec.get("targets_info") or []):
+        if not isinstance(ti, dict):
+            continue
+        for k in ("original", "path", "local_path"):
+            val = ti.get(k)
+            if not isinstance(val, str) or not val.strip():
+                continue
+            if any(ord(ch) < 32 for ch in val):
+                return {"valid": False, "reason": "run.json hedef yolunda kontrol karakteri tespit edildi.", "readonly_run_records_required": True}
+            if _is_local_ref(val):
+                if _is_forbidden_mount_path(val):
+                    return {"valid": False, "reason": f"Yasaklı sistem yolu resume hedefinde reddedildi: {val}", "readonly_run_records_required": True}
+                if _is_inside_strix_runs(val):
+                    readonly_required = True
+
+    wd = rec.get("working_directory")
+    if isinstance(wd, str) and wd.strip():
+        if any(ord(ch) < 32 for ch in wd) or _is_forbidden_mount_path(wd):
+            return {"valid": False, "reason": f"Yasaklı working_directory resume sırasında reddedildi: {wd}", "readonly_run_records_required": True}
+        if _is_inside_strix_runs(wd):
+            readonly_required = True
+
+    # 2) repo_path / clone_path: yalnızca kendi workspace/clones dizini altında olabilir
+    for k in ("repo_path", "clone_path"):
+        val = rec.get(k)
+        if isinstance(val, str) and val.strip():
+            if any(ord(ch) < 32 for ch in val) or _is_forbidden_mount_path(val):
+                return {"valid": False, "reason": f"Yasaklı {k} resume sırasında reddedildi: {val}", "readonly_run_records_required": True}
+            real_val = os.path.realpath(val)
+            try:
+                if os.path.commonpath([real_workspace, real_val]) != real_workspace:
+                    return {"valid": False, "reason": f"Restored {k} tarama workspace dizini dışına çıkıyor.", "readonly_run_records_required": True}
+            except ValueError:
+                return {"valid": False, "reason": f"Restored {k} geçersiz.", "readonly_run_records_required": True}
+
+    # 3) mounts: yasaklı ağaçlar engellenir, strix_runs/ için rw reddedilir
+    mounts = rec.get("mounts")
+    mount_items = mounts if isinstance(mounts, list) else ([mounts] if isinstance(mounts, dict) else [])
+    for m in mount_items:
+        src, mode = "", "rw"
+        if isinstance(m, dict):
+            src = str(m.get("source") or m.get("src") or "").strip()
+            mode = str(m.get("mode") or ("ro" if m.get("read_only") is True else "rw")).strip().lower()
+        elif isinstance(m, str):
+            parts = m.split(":")
+            src = parts[0].strip() if parts else ""
+            if len(parts) >= 3:
+                mode = parts[2].strip().lower()
+        if not src:
+            continue
+        if any(ord(ch) < 32 for ch in src) or _is_forbidden_mount_path(src):
+            return {"valid": False, "reason": f"Yasaklı mount kaynağı reddedildi: {src}", "readonly_run_records_required": True}
+        if _is_inside_strix_runs(src):
+            if mode != "ro":
+                return {"valid": False, "reason": "strix_runs/ kayıt dizini resume sırasında yazılabilir (rw) bağlanamaz; ro zorunludur.", "readonly_run_records_required": True}
+            readonly_required = True
+
+    return {
+        "valid": True,
+        "reason": "Resume mount doğrulaması geçti.",
+        "workspace_dir": real_workspace,
+        "readonly_run_records_required": True if readonly_required else False,
+    }
 
 
 def validate_loopback_bind(bind_addr: str) -> dict:
@@ -1071,6 +1228,10 @@ class StrixManager:
                 if not info:
                     return {"success": False, "error": "STRIX_RUN_BULUNAMADI",
                             "message": "Önceki tarama bulunamadı: %s" % run_name}
+                guard = validate_strix_resume_mount_guard(info["run_dir"], self._runs_base())
+                if not guard.get("valid"):
+                    return {"success": False, "error": "STRIX_RESUME_MOUNT_ENGELLENDİ",
+                            "message": guard.get("reason") or "Resume mount doğrulaması başarısız."}
                 workspace_dir = os.path.dirname(os.path.dirname(os.path.abspath(info["run_dir"])))
                 target = target or info.get("target") or "(resume)"
                 scan_id = os.path.basename(workspace_dir) or ("strix_%s" % uuid.uuid4().hex[:10])

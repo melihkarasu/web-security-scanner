@@ -284,7 +284,7 @@ class CarbonFeaturesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cdb = os.path.join(tmp, "chk.sqlite3")
             store = policy_checkpoint.ScanCheckpointStore(db_path=cdb)
-            store.mark_module("scan_r1", "http://127.0.0.1:8080", "deep_headers", "done", [{"title": "Missing CSP", "severity": "ORTA"}])
+            store.mark_module("scan_r1", "http://127.0.0.1:1/", "deep_headers", "done", [{"title": "Missing CSP", "severity": "ORTA"}])
             ase.ETHICAL_GATE.confirm("127.0.0.1")
             resumed = ase.run_active_scan(
                 "http://127.0.0.1:1/",
